@@ -21,31 +21,40 @@
 One bar shows your music with a live waveform, and your AI usage limits. It opens for the rest
 when you point at it, and gets out of the way of your windows.
 
-## Форк Ap4kG: зачем и что внутри
+## Extralight fork
 
-Это персональный форк [Skylight](https://github.com/COPPSARY/skylight) для CachyOS / KDE Plasma 6 Wayland
-([исходники форка](https://github.com/Ap4kG/extralight)). Цель — сделать остров удобным на ежедневном Linux-десктопе:
-с русским интерфейсом, контролем Яндекс.Музыки через PulseSync, мониторингом системы и OpenCode, и без тормозов
-софтверного рендера на Wayland.
+Extralight is a community fork of [Skylight](https://github.com/COPPSARY/skylight) that adds
+practical extras for everyday desktop use — in the spirit of feature-focused forks like AyuGram
+or ExtraGram ([fork source](https://github.com/Ap4kG/extralight)).
 
-Что изменено по сравнению с оригиналом:
+What it adds on top of upstream:
 
-- **Русский интерфейс по умолчанию** — добавлена русская локализация (`russian.rs`); язык выбирается в настройках или следует локали системы.
-- **Яндекс.Музыка через PulseSync** — трек, обложка, позиция и состояние берутся из локального API PulseSync (`127.0.0.1:2007/get_track`); в закрытом трее и раскрытой карточке показывается караоке-строка с побуквенной подсветкой, строки берутся из `letterLines` (letter-aligner / Spicy Lyrics), исправлены пробелы в кастомных строках.
-- **OpenCode** — статус сессий и расход токенов/стоимость за день и неделю читаются только на чтение из локальной SQLite-базы OpenCode.
-- **Системный монитор** — загрузка CPU, температура и частота, GPU/VRAM, RAM, сеть и диск; режимы `off` / `open` / `bar` (`system = ...`).
-- **Ограничение FPS** — настройка `max_fps` от 10 до 240 (по умолчанию 30), чтобы софтверный рендер не жёг CPU на 180 Гц.
-- **Оптимизации Linux-рендера (`skylight-compose`)** — однотонные слои `1×1` заливаются цветом без билинейного сэмплинга, слои 1:1 рисуются `Nearest`, заливки обрезаются по границам клипа, а статичная часть корпуса острова кэшируется между кадрами; на Linux убраны blur-переходы и наклон при наведении, чтобы hover не лагал.
-- **Дефолты под себя** — капибара на баре, широкий остров, системный монитор в открытой карточке, русский язык и горячие клавиши `Ctrl+Alt+I/M/P`.
+- **Yandex Music via PulseSync** — track, cover art, playback state and live position come from
+  PulseSync's local API (`127.0.0.1:2007/get_track`) plus a lightweight position bridge
+  (`127.0.0.1:2008`). The closed tray and expanded card show a karaoke line with per-letter
+  highlighting, using `letterLines` (letter-aligner / Spicy Lyrics) with fallbacks to Spicy
+  cache, `wordLines`/LRC and lrclib. A configurable `lyrics_delay` slider fine-tunes timing.
+- **Russian interface** — built-in Russian localization (`russian.rs`), chosen in settings or
+  following the system locale.
+- **OpenCode** — session status and daily/weekly token usage and cost, read read-only from the
+  local OpenCode SQLite database.
+- **System monitor** — CPU load, temperature and frequency, GPU/VRAM, RAM, network and disk,
+  with `off` / `open` / `bar` modes (`system = ...`).
+- **Rendering and frame pacing** — configurable `max_fps` (10–240), software renderer
+  optimizations in `skylight-compose` (solid 1×1 layers, nearest-neighbor 1:1 layers, clip-aware
+  fills, cached static island body), and playback animations that follow the display's refresh
+  rate instead of a fixed timer.
+- **Linux/KDE defaults** — capybara on the bar, a wider island, the system monitor in the
+  expanded card, and `Ctrl+Alt+I/M/P` shortcuts.
 
-Локальная сборка и установка на Linux:
+Local build and install on Linux:
 
 ```sh
 cargo build --release --workspace
 ./packaging/linux/install.sh --no-launch --no-extension
 ```
 
-Релизы форка собираются workflow `.github/workflows/downloads.yml` по тегу `v*` (draft на GitHub).
+Fork releases are built by `.github/workflows/downloads.yml` on `v*` tags as a GitHub draft release.
 
 ## Features
 
