@@ -1,7 +1,7 @@
 //! Draws the tree into a picture, in software. Stands where the Windows
 //! compositor process stands.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -40,6 +40,7 @@ impl crate::scene::Compositor {
         let (w, h) = (target.width(), target.height());
         // What the last frame did not use is let go.
         CLIPS.with_borrow_mut(|clips| clips.before = std::mem::take(&mut clips.now));
+        FRAME.set(FRAME.get() + 1);
         draw(root.obj(), target, Transform::identity(), 1.0, None, (w, h), (0.0, 0.0));
     }
 }
@@ -168,6 +169,24 @@ struct Clips {
 }
 
 thread_local!(static CLIPS: RefCell<Clips> = RefCell::default());
+/// What a container kept from its last frame, and what it was drawn from.
+struct Cached {
+    newest: u64,
+    transform: [u32; 6],
+    opacity: u32,
+    clip: Option<u64>,
+    own: (u32, u32),
+    parent: (u32, u32),
+    size: (u32, u32),
+    at: (i32, i32),
+    pixmap: Pixmap,
+    used: u64,
+}
+
+thread_local!(static CACHE: RefCell<HashMap<usize, Cached>> = RefCell::default());
+thread_local!(static CACHING: Cell<bool> = const { Cell::new(false) });
+thread_local!(static FRAME: Cell<u64> = const { Cell::new(0) });
+
 
 fn narrowed(within: Option<&Clip>, path: &Path, t: Transform, size: (u32, u32)) -> Option<Rc<Clip>> {
     let mut key = DefaultHasher::new();
@@ -249,9 +268,124 @@ fn draw(
         }
         None => clip,
     };
+    if o.cache.get() && !CACHING.get() {
+        let ptr = Rc::as_ptr(o) as usize;
+        let newest = o.newest();
+        let key = CachedKey {
+            newest,
+            transform: [t.sx.to_bits(), t.sy.to_bits(), t.kx.to_bits(), t.ky.to_bits(), t.tx.to_bits(), t.ty.to_bits()],
+            opacity: opacity.to_bits(),
+            clip: clip.map(|c| c.id),
+            own: (own_size.0.to_bits(), own_size.1.to_bits()),
+            parent: (parent.0.to_bits(), parent.1.to_bits()),
+            size,
+        };
+        let hit = CACHE.with_borrow_mut(|cache| {
+            if let Some(c) = cache.get_mut(&ptr) {
+                if c.same(&key) {
+                    c.used = FRAME.get();
+                    let paint = PixmapPaint { opacity: 1.0, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Nearest };
+                    to.draw_pixmap(c.at.0, c.at.1, c.pixmap.as_ref(), &paint, Transform::identity(), None);
+                    return true;
+                }
+            }
+            false
+        });
+        if hit {
+            return;
+        }
+        let made = Pixmap::new(to.width(), to.height());
+        if let Some(mut canvas) = made {
+            CACHING.set(true);
+            render_node(o, &mut canvas, t, opacity, clip, size, own_size);
+            CACHING.set(false);
+            if let Some((x0, y0, x1, y1)) = bounds(&canvas) {
+                if let Some(mut cropped) = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32) {
+                    let (cw, ch) = (x1 - x0, y1 - y0);
+                    let row = canvas.width() as usize * 4;
+                    let source = canvas.data();
+                    for y in 0..ch {
+                        let from = (y0 + y) * row + x0 * 4;
+                        cropped.data_mut()[y * cw * 4..(y + 1) * cw * 4].copy_from_slice(&source[from..from + cw * 4]);
+                    }
+                    let at = (x0 as i32, y0 as i32);
+                    let blend = PixmapPaint { opacity: 1.0, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Nearest };
+                    to.draw_pixmap(at.0, at.1, cropped.as_ref(), &blend, Transform::identity(), None);
+                    let used = FRAME.get();
+                    CACHE.with_borrow_mut(|cache| {
+                        cache.retain(|_, c| used.saturating_sub(c.used) < 120);
+                        cache.insert(ptr, Cached {
+                            newest,
+                            transform: key.transform,
+                            opacity: key.opacity,
+                            clip: key.clip,
+                            own: key.own,
+                            parent: key.parent,
+                            size: key.size,
+                            at,
+                            pixmap: cropped,
+                            used,
+                        });
+                    });
+                }
+            }
+            return;
+        }
+    }
+    render_node(o, to, t, opacity, clip, size, own_size);
+}
+
+struct CachedKey {
+    newest: u64,
+    transform: [u32; 6],
+    opacity: u32,
+    clip: Option<u64>,
+    own: (u32, u32),
+    parent: (u32, u32),
+    size: (u32, u32),
+}
+
+impl Cached {
+    fn same(&self, key: &CachedKey) -> bool {
+        self.newest == key.newest
+            && self.transform == key.transform
+            && self.opacity == key.opacity
+            && self.clip == key.clip
+            && self.own == key.own
+            && self.parent == key.parent
+            && self.size == key.size
+    }
+}
+
+/// The smallest whole pixels that hold anything drawn.
+fn bounds(of: &Pixmap) -> Option<(usize, usize, usize, usize)> {
+    let (w, h) = (of.width() as usize, of.height() as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let data = of.data();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+    for y in 0..h {
+        let row = &data[y * w * 4..(y + 1) * w * 4];
+        let px = row.as_chunks::<4>().0;
+        let Some(first) = px.iter().position(|p| p != &[0, 0, 0, 0]) else { continue };
+        let last = px.iter().rposition(|p| p != &[0, 0, 0, 0]).unwrap_or(first) + 1;
+        y0 = y0.min(y);
+        y1 = y + 1;
+        x0 = x0.min(first);
+        x1 = x1.max(last);
+    }
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// Draws what a visual holds, without looking in the cache.
+#[allow(clippy::too_many_arguments)]
+fn render_node(
+    o: &Rc<Obj>, to: &mut Pixmap, t: Transform, opacity: f32, clip: Option<&Clip>, size: (u32, u32), own_size: (f32, f32),
+) {
     let mask = clip.map(|c| &c.mask);
     match o.kind {
-        Kind::Sprite => sprite(o, own_size, to, t, opacity, mask),
+        Kind::Sprite => sprite(o, own_size, to, t, opacity, clip),
         Kind::ShapeVisual => {
             for s in o.shapes.borrow().iter() {
                 shape(s, to, t, opacity, mask);
@@ -311,14 +445,35 @@ fn shape(s: &Obj, to: &mut Pixmap, t: Transform, opacity: f32, mask: Option<&Mas
     }
 }
 
-fn sprite(o: &Obj, (w, h): (f32, f32), to: &mut Pixmap, t: Transform, opacity: f32, mask: Option<&Mask>) {
+fn sprite(o: &Obj, (w, h): (f32, f32), to: &mut Pixmap, t: Transform, opacity: f32, clip: Option<&Clip>) {
     let Some(brush) = o.brush.borrow().clone() else { return };
     if !(w > 0.0 && h > 0.0) {
         return;
     }
+    let mask = clip.map(|c| &c.mask);
     match brush.kind {
         Kind::ColorBrush | Kind::GradientBrush => {
-            if let (Some(rect), Some(ink)) = (Rect::from_xywh(0.0, 0.0, w, h), ink(&brush, opacity, (w, h))) {
+            // A solid layer often covers the whole canvas, while the clip only
+            // lets a strip of it show. Filling the strip is the same picture.
+            let mut area = [0.0, 0.0, w, h];
+            if let Some(clip) = clip.filter(|_| t.kx == 0.0 && t.ky == 0.0 && t.sx != 0.0 && t.sy != 0.0) {
+                let xs = [t.tx, t.tx + w * t.sx];
+                let ys = [t.ty, t.ty + h * t.sy];
+                let (lo_x, hi_x) = (xs[0].min(xs[1]), xs[0].max(xs[1]));
+                let (lo_y, hi_y) = (ys[0].min(ys[1]), ys[0].max(ys[1]));
+                let b = clip.bounds;
+                let (left, top) = (lo_x.max(b[0]).floor(), lo_y.max(b[1]).floor());
+                let (right, bottom) = (hi_x.min(b[2]).ceil(), hi_y.min(b[3]).ceil());
+                if right <= left || bottom <= top {
+                    return;
+                }
+                if left > lo_x || top > lo_y || right < hi_x || bottom < hi_y {
+                    let (x0, x1) = ((left - t.tx) / t.sx, (right - t.tx) / t.sx);
+                    let (y0, y1) = ((top - t.ty) / t.sy, (bottom - t.ty) / t.sy);
+                    area = [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()];
+                }
+            }
+            if let (Some(rect), Some(ink)) = (Rect::from_xywh(area[0], area[1], area[2], area[3]), ink(&brush, opacity, (w, h))) {
                 to.fill_rect(rect, &ink, t, mask);
             }
         }
@@ -397,7 +552,25 @@ fn put(
     if t.sx == 1.0 && t.sy == 1.0 && t.kx == 0.0 && t.ky == 0.0 {
         (t.tx, t.ty) = (t.tx.round(), t.ty.round());
     }
-    let paint = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear };
+    // A single pixel stretched over a box is just a colour. Going through
+    // the bitmap shader for it costs a millisecond on a whole-glass layer.
+    if picture.width() == 1 && picture.height() == 1 {
+        let Some(p) = picture.pixel(0, 0) else { return };
+        let c = p.demultiply();
+        let a = (f32::from(c.alpha()) * opacity).clamp(0.0, 255.0).round() as u8;
+        if a == 0 {
+            return;
+        }
+        let paint = Paint {
+            shader: Shader::SolidColor(Color::from_rgba8(c.red(), c.green(), c.blue(), a)),
+            anti_alias: true,
+            ..Default::default()
+        };
+        if let Some(rect) = Rect::from_xywh(0.0, 0.0, pw, ph) {
+            to.fill_rect(rect, &paint, t, mask);
+        }
+        return;
+    }
     // Cropped pictures must not spill out of their box.
     let cropped = stretch == CompositionStretch::UniformToFill && (pw * sx > w + 0.5 || ph * sy > h + 0.5);
     let own;
@@ -407,6 +580,10 @@ fn put(
     } else {
         mask
     };
+    // Whole pixels at one to one need no resampling.
+    let crisp = t.sx == 1.0 && t.sy == 1.0 && t.kx == 0.0 && t.ky == 0.0;
+    let quality = if crisp { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+    let paint = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality };
     to.draw_pixmap(0, 0, picture.as_ref(), &paint, t, mask);
 }
 

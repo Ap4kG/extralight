@@ -27,6 +27,8 @@ pub struct Track {
     pub artist: String,
     /// Player that owns the session.
     pub app: String,
+    /// The player's own id for the song, when it has one (PulseSync's track id).
+    pub source_id: String,
     pub playing: bool,
     pub seekable: bool,
     /// Seconds; zero when the player does not say.
@@ -52,7 +54,7 @@ impl Track {
     }
 
     pub fn same_song(&self, other: &Track) -> bool {
-        self.title == other.title && self.artist == other.artist
+        self.title == other.title && self.artist == other.artist && self.source_id == other.source_id
     }
 }
 
@@ -96,6 +98,26 @@ pub enum Command {
     Refresh(usize, What),
     /// A player appeared or went away.
     Sessions,
+    /// Fresh state from PulseSync's local Yandex Music API, or none when it is gone.
+    #[cfg(target_os = "linux")]
+    Pulse(Option<Box<Pulse>>),
+}
+
+/// What PulseSync knows about the Yandex Music track now playing.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub struct Pulse {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    /// Address of the cover.
+    pub art: String,
+    /// Seconds.
+    pub length: f64,
+    pub position: f64,
+    pub playing: bool,
+    /// When `position` was read.
+    pub at: Instant,
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -208,7 +230,7 @@ mod tests {
     #[test]
     fn position_runs_only_while_playing_and_stops_at_the_end() {
         let mut t = Track {
-            title: "a".into(), artist: "b".into(), app: "c".into(), playing: false,
+            title: "a".into(), artist: "b".into(), app: "c".into(), source_id: String::new(), playing: false,
             seekable: true, length: 100.0, position: 40.0,
             at: Instant::now() - Duration::from_secs(10), public: true, art: None,
         };

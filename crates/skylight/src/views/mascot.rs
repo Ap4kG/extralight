@@ -11,6 +11,7 @@ use windows::UI::Composition::{AnimationDelayBehavior, AnimationIterationBehavio
 
 const CORAL: (f32, f32, f32) = (0.85, 0.47, 0.34);
 const SKY: (f32, f32, f32) = (0.24, 0.55, 1.0);
+const MINT: (f32, f32, f32) = (0.25, 0.78, 0.66);
 /// What lies over the blue of the arch: middle and radius on the grid of the
 /// icon, and the colour.
 const GLOWS: [((f32, f32), f32, (f32, f32, f32)); 3] = [
@@ -24,10 +25,11 @@ pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> R
     let (icon, tint) = match tool {
         0 => (&icons::SPARK, CORAL),
         1 => (&icons::KNOT, crate::theme::ink()),
-        _ => (&icons::ARCH, SKY),
+        2 => (&icons::ARCH, SKY),
+        _ => (&icons::PROMPT, MINT),
     };
     tinted(c, icon, at, size, tint, alpha)?;
-    if tool > 1 {
+    if tool == 2 {
         for (middle, radius, tint) in GLOWS {
             let corner = (at.0 - size / 2.0, at.1 - size / 2.0, size);
             let ink = c.glow(middle, radius, tint, alpha)?;
@@ -101,7 +103,7 @@ impl Mascot {
         }
         // The spark flares up and shrinks; the knot mostly turns. The arch has
         // an up and a down, so it only breathes.
-        let (turn, beat, low) = match self.tool { 0 => (9000, 1300, 0.55), 1 => (4200, 2100, 0.86), _ => (0, 1500, 0.68) };
+        let (turn, beat, low) = match self.tool { 0 => (9000, 1300, 0.55), 1 => (4200, 2100, 0.86), 2 => (0, 1500, 0.68), _ => (0, 1700, 0.72) };
         if turn > 0 {
             let a = ui.c.CreateScalarKeyFrameAnimation()?;
             a.InsertKeyFrame(0.0, 0.0)?;

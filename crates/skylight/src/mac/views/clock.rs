@@ -13,6 +13,8 @@ fn own_locale() -> Option<Retained<AnyObject>> {
         "tr_TR"
     } else if crate::i18n::khmer() {
         "km_KH"
+    } else if crate::i18n::russian() {
+        "ru_RU"
     } else {
         return None;
     };

@@ -64,6 +64,8 @@ pub(crate) struct Obj {
     anims: RefCell<Vec<(String, Running)>>,
     /// The number of its last change.
     stamp: Cell<u64>,
+    /// Keep what it draws from frame to frame while nothing in it changes.
+    pub cache: Cell<bool>,
 }
 
 thread_local! {
@@ -131,6 +133,7 @@ impl Obj {
             blurred: Default::default(),
             anims: Default::default(),
             stamp: Cell::new(tick()),
+            cache: Cell::new(false),
         })
     }
 
@@ -718,6 +721,12 @@ impl Visual {
 impl ContainerVisual {
     pub fn Children(&self) -> Result<VisualCollection> {
         Ok(VisualCollection(self.obj().clone()))
+    }
+    /// Linux only: draws this container into a picture of its own, and keeps
+    /// that picture while nothing in it changes.
+    pub fn SetCache(&self, on: bool) -> Result<()> {
+        self.obj().cache.set(on);
+        Ok(())
     }
 }
 

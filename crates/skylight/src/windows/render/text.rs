@@ -76,6 +76,8 @@ impl Text {
             "tr-tr"
         } else if crate::i18n::khmer() {
             "km-kh"
+        } else if crate::i18n::russian() {
+            "ru-ru"
         } else {
             "en-us"
         }.into();

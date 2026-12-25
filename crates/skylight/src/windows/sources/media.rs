@@ -298,6 +298,7 @@ fn read(
         title: song.Title()?.to_string_lossy(),
         artist: song.Artist()?.to_string_lossy(),
         app: s.SourceAppUserModelId()?.to_string_lossy(),
+        source_id: String::new(),
         playing,
         seekable: info.Controls()?.IsPlaybackPositionEnabled().unwrap_or(false),
         length: (time.EndTime()?.duration - time.StartTime()?.duration) as f64 / 1e7,

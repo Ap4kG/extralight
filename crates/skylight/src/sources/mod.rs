@@ -26,6 +26,7 @@ pub mod picture;
 pub mod plugins;
 pub mod power;
 pub mod run;
+pub mod system;
 pub mod update;
 pub mod voice;
 #[cfg_attr(windows, path = "../windows/sources/volume.rs")]
@@ -94,6 +95,8 @@ pub enum Event {
     PowerMode(i32),
     /// Apps that use most memory.
     Memory(Vec<memory::App>),
+    /// A fresh reading of processor, graphics, memory, network and disk.
+    System(Box<system::Snapshot>),
     /// A picture for the background was chosen, or why that failed.
     Picture(std::result::Result<Box<picture::Picture>, String>),
     /// The user's icon for the bar was read, as a square and its side.

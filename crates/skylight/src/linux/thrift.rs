@@ -13,5 +13,8 @@ pub fn start() {
     #[cfg(target_env = "gnu")]
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
+        // Pictures are the only big blocks here. Give them straight back to
+        // the system instead of keeping them in the heaps of the workers.
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 512 * 1024);
     }
 }

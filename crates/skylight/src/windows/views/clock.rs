@@ -15,6 +15,11 @@ fn weekday_km(day_of_week: u16) -> &'static str {
         .get(day_of_week as usize).copied().unwrap_or("")
 }
 
+fn weekday_ru(day_of_week: u16) -> &'static str {
+    ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
+        .get(day_of_week as usize).copied().unwrap_or("")
+}
+
 /// Whether the user counts the hours to 12.
 fn twelve_hours() -> bool {
     use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_ITIME};
@@ -54,6 +59,9 @@ pub(super) fn date(at: i64) -> String {
     if crate::i18n::khmer() {
         return format!("{} {}", weekday_km(local.wDayOfWeek), local.wDay);
     }
+    if crate::i18n::russian() {
+        return format!("{} {}", weekday_ru(local.wDayOfWeek), local.wDay);
+    }
     let mut text = [0u16; 40];
     let len = unsafe {
         GetDateFormatEx(None, ENUM_DATE_FORMATS_FLAGS(0), Some(&local), windows::core::w!("ddd d"), Some(&mut text), None)
@@ -66,11 +74,13 @@ pub(super) fn moment(at: i64, now: i64) -> String {
     use windows::Win32::Globalization::*;
     let Some(local) = local(at) else { return String::new() };
     let mut text = [0u16; 40];
-    let (zh, tr, km) = (crate::i18n::chinese(), crate::i18n::turkish(), crate::i18n::khmer());
+    let (zh, tr, km, ru) = (crate::i18n::chinese(), crate::i18n::turkish(), crate::i18n::khmer(), crate::i18n::russian());
     let locale = if zh {
         windows::core::w!("zh-CN")
     } else if tr {
         windows::core::w!("tr-TR")
+    } else if ru {
+        windows::core::w!("ru-RU")
     } else if km {
         // Khmer writes AM and PM as they are.
         windows::core::w!("en-US")
@@ -78,7 +88,7 @@ pub(super) fn moment(at: i64, now: i64) -> String {
         windows::core::PCWSTR::null()
     };
     // The words would bring their own hour style, so the user's is spelled out.
-    let shape = match zh || tr || km {
+    let shape = match zh || tr || km || ru {
         false => windows::core::PCWSTR::null(),
         true if !twelve_hours() => windows::core::w!("HH:mm"),
         true if zh => windows::core::w!("tth:mm"),
@@ -99,6 +109,9 @@ pub(super) fn moment(at: i64, now: i64) -> String {
         }
         if km {
             return format!("{} {time}", weekday_km(local.wDayOfWeek));
+        }
+        if ru {
+            return format!("{} {time}", weekday_ru(local.wDayOfWeek));
         }
         let len = GetDateFormatEx(
             locale, ENUM_DATE_FORMATS_FLAGS(0), Some(&local), windows::core::w!("ddd"), Some(&mut text), None,

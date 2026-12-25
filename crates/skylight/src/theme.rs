@@ -294,10 +294,11 @@ pub const PRESETS: [Preset; 16] = [
 
 impl Default for Theme {
     fn default() -> Self {
-        let p = &PRESETS[0];
+        // The fork's own look: pink glass with a light outline and compact corners.
         Self {
-            back: p.back, tint: p.tint, cover: p.cover, blur: p.blur, vivid: p.vivid, edge: p.edge, shine: p.shine,
-            line: p.line, pen: p.pen, snow: p.snow, tree: p.tree, ribbon: p.ribbon, angel: p.angel, corner: Corner::Round, round: 42, kept: None, kit: None, lent: false,
+            back: Back::Glass, tint: [42, 29, 41], cover: 15, blur: 42, vivid: 123, edge: 6, shine: 5,
+            line: [255, 194, 251], pen: 1, snow: false, tree: false, ribbon: false, angel: false,
+            corner: Corner::Round, round: 8, kept: None, kit: None, lent: false,
             pictures: Default::default(),
             spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot(), Kit::ALL[2].spot(), Spot::default()],
         }
@@ -508,7 +509,7 @@ mod tests {
 
     #[test]
     fn nothing_gets_too_bright_to_read_on() {
-        let t = Theme { tint: [255, 255, 255], cover: 0, blur: 900, round: 90, pen: 0, ..Default::default() }.tidy();
+        let t = Theme { tint: [255, 255, 255], cover: 0, blur: 900, round: 90, pen: 0, line: [255; 3], ..Default::default() }.tidy();
         assert_eq!((t.tint, t.cover, t.blur, t.round, t.pen), ([115, 115, 115], 15, 60, 42, 1));
         // The outline has nothing written on it.
         assert_eq!(t.line, [255; 3]);

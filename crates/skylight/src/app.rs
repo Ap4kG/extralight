@@ -9,7 +9,7 @@ use crate::settings::Settings;
 use crate::shape::Shape;
 use crate::sources::levels::Levels;
 use crate::sources::voice::Trouble;
-use crate::sources::{self, ai, behind, lyrics, media, memory, notices, plugins, power, store, Event, Pane};
+use crate::sources::{self, ai, behind, lyrics, media, memory, notices, plugins, power, store, system, Event, Pane};
 use crate::render::icons;
 use crate::ui::{Layer, Ui};
 use crate::views::parts::icon;
@@ -17,7 +17,8 @@ use crate::views::ai::Ai;
 use crate::views::call::{self, Call};
 use crate::views::connect::Connect;
 use crate::views::focus::{Change, Focus};
-use crate::views::memory::{Memory, CALM, HIGH};
+use crate::views::memory::{Memory as MemoryView, CALM, HIGH};
+use crate::views::system::System as SystemView;
 use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
@@ -136,6 +137,8 @@ enum Timer {
     Look,
     /// Reads memory use.
     Memory,
+    /// Reads system load.
+    System,
     /// The next minute, for the time and date on the bar.
     Clock,
     /// A task of the to-do is being crossed out.
@@ -263,7 +266,7 @@ pub struct App {
     fav_sync: FavouriteSync,
     save_trouble: Option<String>,
     watch_trouble: Option<String>,
-    disconnect_trouble: [Option<String>; 3],
+    disconnect_trouble: [Option<String>; 4],
     custom_store: crate::custom::CustomStore,
     studio_draft: Option<crate::custom::CustomTheme>,
     /// The draft as the editor was opened.
@@ -289,7 +292,8 @@ struct Views {
     focus: Option<Focus>,
     todo: Option<Todo>,
     status: Option<StatusView>,
-    memory: Option<Memory>,
+    memory: Option<MemoryView>,
+    system: Option<SystemView>,
     plugins: Option<Plugins>,
     visit: Option<Visit>,
     menu: Option<Menu>,
@@ -299,7 +303,7 @@ struct Views {
 impl Views {
     /// Every view there is.
     fn all(&mut self) -> impl Iterator<Item = &mut dyn Activity> {
-        let all: [Option<&mut dyn Activity>; 15] = [
+        let all: [Option<&mut dyn Activity>; 16] = [
             self.connect.as_mut().map(|v| v as _),
             self.music.as_mut().map(|v| v as _),
             self.ai.as_mut().map(|v| v as _),
@@ -311,6 +315,7 @@ impl Views {
             self.todo.as_mut().map(|v| v as _),
             self.status.as_mut().map(|v| v as _),
             self.memory.as_mut().map(|v| v as _),
+            self.system.as_mut().map(|v| v as _),
             self.plugins.as_mut().map(|v| v as _),
             self.visit.as_mut().map(|v| v as _),
             self.menu.as_mut().map(|v| v as _),
@@ -334,6 +339,7 @@ impl Views {
             Kind::Todo => self.todo.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
+            Kind::System => self.system.as_mut().map(|v| v as _),
             Kind::Plugin => self.plugins.as_mut().map(|v| v as _),
             Kind::Pet => self.visit.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
@@ -383,6 +389,7 @@ pub fn run() -> Result<()> {
         a.powered()?;
         sources::bluetooth::start();
         a.measure()?;
+        a.measure_system()?;
         sources::calls::start((call::ICON * a.ui.scale) as u32);
         a.set_keys();
         a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
@@ -404,7 +411,7 @@ pub fn run() -> Result<()> {
     });
     // After the island is up, so the first readings have somewhere to go.
     with(|a| {
-        for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent].into_iter().enumerate() {
+        for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent, a.config.opencode].into_iter().enumerate() {
             // Switched off in the file while the island was closed.
             if !on && connect::present(tool) {
                 a.let_go(tool);
@@ -617,7 +624,7 @@ impl App {
             fav_sync: FavouriteSync::default(),
             save_trouble: None,
             watch_trouble: None,
-            disconnect_trouble: [None, None, None],
+            disconnect_trouble: [None, None, None, None],
             custom_store,
             studio_draft: None,
             studio_base: None,
@@ -874,7 +881,16 @@ impl App {
                 let (music, ai) = self.parts(view);
                 // Split round a camera, they are counted in its two sides.
                 let own = if self.split() { 0.0 } else { self.extras.width() };
-                if own + music + ai > 0.0 { (own + music + ai, PILL) } else { IDLE }
+                if own + music + ai > 0.0 {
+                    let tall = if music > 0.0 {
+                        self.views.get(Kind::Music).map_or(PILL, |a| a.size(Form::Bar(0.0)).1)
+                    } else {
+                        PILL
+                    };
+                    (own + music + ai, tall.max(PILL))
+                } else {
+                    IDLE
+                }
             }
             View::Expanded(kind) => {
                 let (w, h) = self.views.get(kind).map_or(IDLE, |a| a.size(Form::Expanded));
@@ -914,6 +930,15 @@ impl App {
         let old = self.area;
         let parts = self.parts(view);
         let den = self.den(view);
+        // The karaoke tray spans the whole closed bar, not only the player's part.
+        let tray_span = match view {
+            View::Bar { music: true, .. } if !self.split() => Some((left(size.0), size.0)),
+            View::Compact { main: Kind::Music, .. } => Some((left(size.0), size.0)),
+            _ => None,
+        };
+        if let Some(m) = &mut self.views.music {
+            m.set_tray_span(&self.ui, tray_span)?;
+        }
         // Where the two parts of the wide bar start, and how far the middle of
         // the island is from the middle of the screen.
         let own = if matches!(view, View::Bar { .. }) { own } else { 0.0 };
@@ -966,7 +991,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Connect, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Pet, Kind::Update, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Connect, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::System, Kind::Plugin, Kind::Pet, Kind::Update, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -982,6 +1007,9 @@ impl App {
             if view == View::Expanded(Kind::Memory) {
                 self.beat = 0;
                 self.start(Timer::Memory, Duration::from_millis(10));
+            }
+            if view == View::Expanded(Kind::System) {
+                self.start(Timer::System, Duration::from_millis(10));
             }
             self.start(Timer::Trim, Duration::from_secs(3));
             // Come back above anything else that claimed the top.
@@ -1232,12 +1260,40 @@ impl App {
         self.fullscreen && !self.config.fullscreen
     }
 
+    /// True while the music view follows playback every frame.
+    pub(super) fn music_animating(&self) -> bool {
+        self.views.music.as_ref().is_some_and(Music::animating)
+    }
+
+    /// Advances the music view before a frame, while playback is moving.
+    pub(super) fn frame_music(&mut self) -> Result<()> {
+        let Some(m) = &mut self.views.music else { return Ok(()) };
+        if !m.animating() {
+            return Ok(());
+        }
+        let before = m.size(Form::Expanded);
+        m.tick(&self.ui)?;
+        if m.size(Form::Expanded) != before {
+            self.refresh()?;
+        }
+        Ok(())
+    }
+
     /// Runs the clock and the audio meter only while they are visible.
     fn follow_music(&self) {
         let music = self.views.music.as_ref();
         let heard = music.filter(|m| !self.unseen() && m.wants_levels());
         self.levels.set(heard.map(|m| m.track().app.as_str()));
-        match music.and_then(Music::next_tick) {
+        let after = music.and_then(|m| {
+            // On Linux the frame loop ticks playback at the display's pace;
+            // this timer only notices quickly when the music stops moving.
+            #[cfg(target_os = "linux")]
+            if m.animating() {
+                return Some(Duration::from_millis(250));
+            }
+            m.next_tick()
+        });
+        match after {
             Some(after) if !self.unseen() => self.start(Timer::Tick, after),
             _ => self.stop(Timer::Tick),
         }
@@ -1342,6 +1398,7 @@ impl App {
                         view.list(&self.ui, apps)?;
                     }
                 }
+                Event::System(snapshot) => self.show_system(*snapshot)?,
                 Event::Icon(picture) => {
                     self.extras.set_picture(picture);
                     self.refresh()?;
@@ -1759,7 +1816,7 @@ impl App {
         self.tight = now.part() >= if self.tight { CALM } else { HIGH };
         match &mut self.views.memory {
             Some(view) => view.set(&self.ui, now)?,
-            None => self.views.memory = Some(Memory::new(&self.ui, &self.main, &self.bubble, now)?),
+            None => self.views.memory = Some(MemoryView::new(&self.ui, &self.main, &self.bubble, now)?),
         }
         let live = self.tight || self.config.memory == Shown::Bar;
         self.state.set_live(Kind::Memory, live);
@@ -1771,6 +1828,41 @@ impl App {
             self.beat += 1;
         }
         self.start(Timer::Memory, Duration::from_secs(if open { 2 } else if live { 5 } else { 20 }));
+        self.refresh()
+    }
+
+    /// Shows system figures when they arrive, creating the card on the first one.
+    fn show_system(&mut self, now: system::Snapshot) -> Result<()> {
+        if self.config.system == Shown::Off {
+            return Ok(());
+        }
+        match &mut self.views.system {
+            Some(view) => view.set(&self.ui, now)?,
+            None => self.views.system = Some(SystemView::new(&self.ui, &self.main, &self.bubble, now)?),
+        }
+        self.state.set_live(Kind::System, self.config.system == Shown::Bar);
+        self.refresh()
+    }
+
+    /// Reads system load, and again soon while someone looks at it.
+    fn measure_system(&mut self) -> Result<()> {
+        let on = self.config.system != Shown::Off;
+        self.state.set_ready(Kind::System, on);
+        if !on {
+            self.stop(Timer::System);
+            self.state.set_live(Kind::System, false);
+            return self.refresh();
+        }
+        if self.views.system.is_none() {
+            let now = system::snapshot();
+            self.show_system(now)?;
+        } else {
+            system::look();
+        }
+        let live = self.config.system == Shown::Bar;
+        self.state.set_live(Kind::System, live);
+        let open = self.state.view() == View::Expanded(Kind::System);
+        self.start(Timer::System, Duration::from_secs(if open { 1 } else if live { 2 } else { 15 }));
         self.refresh()
     }
 
@@ -1975,7 +2067,8 @@ impl App {
         let (playing, key, public) = (track.playing, lyrics_key(&track), track.public);
         let known = self.views.music.as_ref().is_some_and(|m| lyrics_key(m.track()) == key);
         if self.config.lyrics && track.public && !known && track.length > 0.0 && !track.artist.is_empty() {
-            lyrics::find(key, track.title.clone(), track.artist.clone(), track.length);
+            let yandex_id = (!track.source_id.is_empty()).then(|| track.source_id.clone());
+            lyrics::find(key, track.title.clone(), track.artist.clone(), track.length, yandex_id);
         }
         match &mut self.views.music {
             Some(m) => m.update(&self.ui, track)?,
@@ -1986,6 +2079,7 @@ impl App {
             }
         }
         if let Some(m) = &mut self.views.music {
+            m.set_delay(&self.ui, self.config.lyrics_delay)?;
             if !known && !(self.config.lyrics && public) {
                 // Nothing was looked up, so nothing will arrive.
                 m.set_lyrics(&self.ui, vec![])?;
@@ -2154,7 +2248,10 @@ impl App {
             }
             self.refresh()?;
         }
-        if !self.pull.busy() && self.stretchy() && !self.fixed() {
+        // The Linux compositor redraws the whole island in software for every
+        // frame of the lean, which makes hovering feel slow on a busy desktop.
+        let lean_ok = !cfg!(target_os = "linux");
+        if lean_ok && !self.pull.busy() && self.stretchy() && !self.fixed() {
             let half = (self.end() - self.drawn.0).max(1.0) / 2.0;
             let to = pull::lean((x + self.start_x - self.drawn.0) / half - 1.0);
             // Whole pixels, so text stays sharp.
@@ -2429,6 +2526,8 @@ impl App {
             self.refresh()?;
         } else if id == Timer::Memory as usize {
             self.measure()?;
+        } else if id == Timer::System as usize {
+            self.measure_system()?;
         } else if id == Timer::Pet as usize {
             self.follow_pet()?;
         } else if id == Timer::Visit as usize {
@@ -2551,7 +2650,7 @@ impl App {
 
 /// Identifies a song across updates. Length matters because it arrives late.
 fn lyrics_key(t: &media::Track) -> String {
-    format!("{}\n{}\n{}", t.title, t.artist, t.length.round())
+    format!("{}\n{}\n{}\n{}", t.title, t.artist, t.length.round(), t.source_id)
 }
 
 fn moves(config: &Config) -> bool {
@@ -2631,6 +2730,7 @@ fn tool_wanted(config: &Config, tool: usize) -> bool {
         0 => config.hooked,
         1 => config.logged,
         2 => config.agent,
+        ai::OPENCODE_TOOL => config.opencode,
         _ => false,
     }
 }

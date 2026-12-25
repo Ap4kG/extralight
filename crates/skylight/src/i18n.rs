@@ -1,17 +1,19 @@
 //! Interface language. English words at each call site are the keys; Khmer,
-//! Chinese or Turkish replaces them only when chosen, and anything missing stays in English.
+//! Chinese, Turkish or Russian replaces them only when chosen, and anything missing stays in English.
 
 mod khmer;
+mod russian;
 mod turkish;
 
 use std::fmt::{self, Write};
 use std::sync::atomic::{AtomicU8, Ordering};
 use khmer::KM;
+use russian::RU;
 use turkish::TR;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
-    /// Khmer, Simplified Chinese or Turkish when the desktop is in it, else English.
+    /// Khmer, Simplified Chinese, Turkish or Russian when the desktop is in it, else English.
     /// Only from `settings.txt`; not in the list of the settings.
     System,
     /// Khmer (ខ្មែរ).
@@ -21,6 +23,8 @@ pub enum Lang {
     Chinese,
     /// Turkish (Türkçe).
     Turkish,
+    /// Russian (Русский).
+    Russian,
 }
 
 impl Default for Lang {
@@ -38,6 +42,7 @@ impl Lang {
             Self::English => "english",
             Self::Chinese => "chinese",
             Self::Turkish => "turkish",
+            Self::Russian => "russian",
         }
     }
 
@@ -47,6 +52,7 @@ impl Lang {
             "english" => Self::English,
             "chinese" => Self::Chinese,
             "turkish" => Self::Turkish,
+            "russian" => Self::Russian,
             "system" => Self::System,
             _ => Self::default(),
         }
@@ -65,6 +71,8 @@ impl Lang {
             Self::Chinese
         } else if locale_is(locale, "tr") {
             Self::Turkish
+        } else if locale_is(locale, "ru") {
+            Self::Russian
         } else if locale_is(locale, "km") {
             Self::Khmer
         } else {
@@ -77,12 +85,13 @@ impl Lang {
             Self::Chinese => 1,
             Self::Turkish => 2,
             Self::Khmer => 3,
+            Self::Russian => 4,
             Self::English | Self::System => 0,
         }
     }
 }
 
-/// 0 for English, 1 for Chinese, 2 for Turkish, 3 for Khmer. Read whenever text is drawn or laid out.
+/// 0 for English, 1 for Chinese, 2 for Turkish, 3 for Khmer, 4 for Russian. Read whenever text is drawn or laid out.
 static SHOWN: AtomicU8 = AtomicU8::new(0);
 
 pub fn set(lang: Lang) {
@@ -101,12 +110,17 @@ pub fn khmer() -> bool {
     SHOWN.load(Ordering::Relaxed) == 3
 }
 
+pub fn russian() -> bool {
+    SHOWN.load(Ordering::Relaxed) == 4
+}
+
 /// The hook's sandbox notice prefix, localized only where it is drawn.
 pub fn sandbox_text(s: &str) -> std::borrow::Cow<'_, str> {
     let prefix = match SHOWN.load(Ordering::Relaxed) {
         1 => "在沙箱外执行：",
         2 => "Korumalı alanın dışında:",
         3 => "នៅក្រៅ sandbox៖",
+        4 => "Вне песочницы:",
         _ => return std::borrow::Cow::Borrowed(s),
     };
     if let Some(rest) = s.strip_prefix("Outside the sandbox:\n") {
@@ -121,6 +135,7 @@ pub fn tr(s: &str) -> &str {
         1 => lookup_zh(s).unwrap_or(s),
         2 => lookup_tr(s).unwrap_or(s),
         3 => lookup_km(s).unwrap_or(s),
+        4 => lookup_ru(s).unwrap_or(s),
         _ => s,
     }
 }
@@ -138,6 +153,14 @@ pub fn tr_ctx<'a>(s: &'a str, ctx: &str) -> &'a str {
     if khmer() {
         return match (ctx, s) {
             ("theme", "On") => "កំពុងប្រើ",
+            // The page itself is in English.
+            ("discord", _) => s,
+            _ => tr(s),
+        };
+    }
+    if russian() {
+        return match (ctx, s) {
+            ("theme", "On") => "Активна",
             // The page itself is in English.
             ("discord", _) => s,
             _ => tr(s),
@@ -271,6 +294,10 @@ fn lookup_tr(s: &str) -> Option<&'static str> {
 
 fn lookup_km(s: &str) -> Option<&'static str> {
     KM.binary_search_by(|&(k, _)| k.cmp(s)).ok().map(|i| KM[i].1)
+}
+
+fn lookup_ru(s: &str) -> Option<&'static str> {
+    RU.binary_search_by(|&(k, _)| k.cmp(s)).ok().map(|i| RU[i].1)
 }
 
 // BEGIN_ZH
@@ -422,6 +449,7 @@ const ZH: &[(&str, &str)] = &[
     ("Cut", "平切"),
     ("Cut-corner", "切角"),
     ("Date", "日期"),
+    ("Day used", "今日用量"),
     ("Deafen", "拒听"),
     ("Delete", "删除"),
     ("Deny", "拒绝"),
@@ -429,6 +457,7 @@ const ZH: &[(&str, &str)] = &[
     ("Did you see that?", "你看到了吗？"),
     ("Disconnect", "断开连接"),
     ("Disconnected", "已断开"),
+    ("Disk", "磁盘"),
     ("Dog", "狗"),
     ("Done", "完成"),
     ("Dressed for every occasion", "什么场合都穿得体面"),
@@ -485,6 +514,7 @@ const ZH: &[(&str, &str)] = &[
     ("Hide the {CHAT} pop-up", "隐藏 {CHAT} 弹窗"),
     ("Hide the {app} pop-up", "隐藏 {app} 弹窗"),
     ("Hide when nothing is active", "无活动时自动隐藏"),
+    ("Highest frames per second for animations", "动画每秒最多帧数"),
     ("Hold Control, Option or Command as well", "还需按住 Control、Option 或 Command 键"),
     ("Hold Ctrl, Alt or Win as well", "还需按住 Ctrl、Alt 或 Win 键"),
     ("Hue", "色相"),
@@ -537,7 +567,9 @@ const ZH: &[(&str, &str)] = &[
     ("Low battery", "电量不足"),
     ("Low battery at", "低电量阈值"),
     ("Lyrics beside the player", "在播放器旁显示歌词"),
+    ("Lyrics delay", "歌词延迟"),
     ("Make a {chat} app", "创建一个 {chat} 应用"),
+    ("Max FPS", "最高 FPS"),
     ("Memory", "内存"),
     ("Memory use", "内存占用"),
     ("Microphone off", "麦克风已关闭"),
@@ -560,6 +592,7 @@ const ZH: &[(&str, &str)] = &[
     ("Needs you · {}", "需要你 · {}"),
     ("Needs {programs}", "需要 {programs}"),
     ("Needs “Use Windows notifications” on in its own settings", "需在其自身设置中开启“使用 Windows 通知”"),
+    ("Network", "网络"),
     ("New Application", "新建应用"),
     ("New Theme", "新建主题"),
     ("Next", "下一步"),
@@ -649,6 +682,7 @@ const ZH: &[(&str, &str)] = &[
     ("Pops up now and then", "偶尔冒出来"),
     ("Power mode", "电源模式"),
     ("Press the keys…", "请按下组合键…"),
+    ("Processor, graphics, memory, network and disk", "处理器、显卡、内存、网络和磁盘"),
     ("Public Client", "公共客户端"),
     ("Public Client is still off. Turn it on, then click Save Changes", "Public Client 尚未开启，请打开后点击 Save Changes（保存更改）"),
     ("Questions from AI tools always show", "AI 工具的提问总会显示"),
@@ -701,6 +735,7 @@ const ZH: &[(&str, &str)] = &[
     ("Several goes further with a long or strong swipe", "选择“多张”时，长滑或用力滑动可切换更多卡片"),
     ("Shape", "形状"),
     ("Sharp", "直角"),
+    ("Shifts the karaoke highlight later to match sound output", "将卡拉OK高亮延后，以匹配声音输出"),
     ("Short", "短"),
     ("Short leaves more of the menu bar free", "较短的分栏能为菜单栏留出更多空间"),
     ("Shortcuts", "快捷键"),
@@ -760,6 +795,7 @@ const ZH: &[(&str, &str)] = &[
     ("Swipe sideways on the open card to find it, then type a task", "在展开的卡片上左右滑动找到它，然后输入任务"),
     ("Synced lyrics", "同步歌词"),
     ("System", "跟随系统"),
+    ("System monitor", "系统监视器"),
     ("Take a little break?", "休息一下吧？"),
     ("Tasks left", "剩余任务"),
     ("That ID did not work", "该 ID 无效"),
@@ -787,6 +823,7 @@ const ZH: &[(&str, &str)] = &[
     ("Time, mute and volume while the microphone is used", "使用麦克风时显示时长、静音和音量"),
     ("Tint", "色调浓度"),
     ("To-do", "待办事项"),
+    ("Today {cost} · {tokens} tokens", "今日 {cost} · {tokens} 个令牌"),
     ("Too long to allow", "太长去窗口确认"),
     ("Too long to start here", "太长去窗口处理"),
     ("Top to bottom", "上下位置"),
@@ -887,6 +924,7 @@ const ZH: &[(&str, &str)] = &[
     ("{} min", "{} 分钟"),
     ("{} more", "还有 {} 人"),
     ("{} sent a message", "{} 发来一条消息"),
+    ("{} tok", "{} 令牌"),
     ("{} was not changed: {e}", "{} 未能更改：{e}"),
     ("{} was not disconnected: {error}", "{} 未能断开连接：{error}"),
     ("{} was not installed. Download it yourself", "{} 未安装成功，请自行下载"),
@@ -922,7 +960,7 @@ mod tests {
 
     #[test]
     fn every_translation_keeps_its_placeholders() {
-        for (name, table) in [("ZH", ZH), ("TR", TR), ("KM", KM)] {
+        for (name, table) in [("ZH", ZH), ("TR", TR), ("KM", KM), ("RU", RU)] {
             assert!(table.windows(2).all(|w| w[0].0 < w[1].0), "{name} must be sorted with no duplicates");
             for &(en, own) in table {
                 assert!(!own.trim().is_empty(), "{en}");
@@ -936,7 +974,7 @@ mod tests {
 
     #[test]
     fn every_language_has_the_same_words() {
-        for (name, table) in [("TR", TR), ("KM", KM)] {
+        for (name, table) in [("TR", TR), ("KM", KM), ("RU", RU)] {
             for (zh, own) in ZH.iter().zip(table) {
                 assert_eq!(zh.0, own.0, "{name}");
             }
@@ -952,8 +990,11 @@ mod tests {
         for own in ["km", "km-KH", "km_KH.UTF-8", "KM"] {
             assert_eq!(Lang::of_locale(own), Lang::Khmer, "{own}");
         }
+        for own in ["ru", "ru-RU", "ru_RU.UTF-8", "RU", "ru-BY"] {
+            assert_eq!(Lang::of_locale(own), Lang::Russian, "{own}");
+        }
         assert_eq!(Lang::of_locale("zh-Hans-KH"), Lang::Chinese);
-        for other in ["en-TR", "en-KH", "trv-TW", "kmr-TR", "az-Latn-AZ", "zh-TW", ""] {
+        for other in ["en-TR", "en-KH", "trv-TW", "kmr-TR", "az-Latn-AZ", "zh-TW", "en-RU", "ruv", ""] {
             assert_eq!(Lang::of_locale(other), Lang::English, "{other}");
         }
     }
@@ -986,8 +1027,26 @@ mod tests {
     }
 
     #[test]
+    fn every_preset_and_tab_has_russian() {
+        for p in crate::theme::PRESETS {
+            assert!(lookup_ru(p.name).is_some(), "missing theme name: {}", p.name);
+        }
+        for tab in crate::settings::names() {
+            assert!(lookup_ru(tab).is_some(), "missing tab: {tab}");
+        }
+        for pet in crate::pets::Animal::ALL {
+            assert!(lookup_ru(pet.name()).is_some(), "missing pet: {}", pet.name());
+        }
+        use crate::views::visit::{DONE, NOTICED, SAYS};
+        for says in SAYS.into_iter().chain(DONE).chain(NOTICED) {
+            assert!(lookup_ru(says).is_some(), "missing greeting: {says}");
+        }
+        assert!(lookup_ru("Language").is_some() && lookup_ru("System").is_some());
+    }
+
+    #[test]
     fn language_names_round_trip() {
-        for (code, lang) in [("system", Lang::System), ("khmer", Lang::Khmer), ("english", Lang::English), ("chinese", Lang::Chinese), ("turkish", Lang::Turkish)] {
+        for (code, lang) in [("system", Lang::System), ("khmer", Lang::Khmer), ("english", Lang::English), ("chinese", Lang::Chinese), ("turkish", Lang::Turkish), ("russian", Lang::Russian)] {
             assert_eq!(Lang::from_code(code), lang);
             assert_eq!(Lang::from_code(code).code(), code);
         }

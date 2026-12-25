@@ -39,7 +39,7 @@ const CORNERS: [Corner; 7] = [
 const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
-const LANGS: [Lang; 4] = [Lang::Khmer, Lang::English, Lang::Chinese, Lang::Turkish];
+const LANGS: [Lang; 5] = [Lang::Khmer, Lang::English, Lang::Chinese, Lang::Turkish, Lang::Russian];
 const SPONSOR: &str = "https://github.com/sponsors/COPPSARY";
 
 fn switch(label: &str, on: bool, pick: Pick) -> Row {
@@ -115,7 +115,13 @@ impl App {
         if self.pending.iter().any(|p| p.tool == i) {
             return false;
         }
-        if i == 1 { self.config.logged } else { connect::connected(i) }
+        if i == ai::OPENCODE_TOOL {
+            self.config.opencode
+        } else if i == 1 {
+            self.config.logged
+        } else {
+            connect::connected(i)
+        }
     }
 
     /// A choice on the card or in either settings page.
@@ -128,7 +134,9 @@ impl App {
         match i {
             0 => self.config.hooked = on,
             1 => self.config.logged = on,
-            _ => self.config.agent = on,
+            2 => self.config.agent = on,
+            ai::OPENCODE_TOOL => self.config.opencode = on,
+            _ => {}
         }
         if i == 0 {
             ai::recall();
@@ -170,6 +178,7 @@ impl App {
                         // It runs nothing of others until the user agrees.
                         (_, true, _) if i == 1 => tr("On. To answer it here, type /hooks in it and trust Skylight"),
                         (_, true, false) if i == 2 => tr("On. Appears after your next message"),
+                        (_, true, false) if i == ai::OPENCODE_TOOL => tr("On. Appears after your next message"),
                         (_, true, false) => tr("On. Appears after your next message in a terminal"),
                         (_, true, true) => tr_ctx("On", "ai"),
                     };
@@ -535,6 +544,13 @@ impl App {
                     options: vec![tr("One card"), tr("Several")], at: Some(!c.single as usize), what: Which::Swipe,
                 });
                 items.push(on(tr("Stretch when pulled"), c.stretchy, Pick::Stretchy, tr("Follows your fingers and springs back")));
+                items.push(slide(tr("Max FPS"), " FPS", (10, 240), c.max_fps.clamp(10, 240), Slide::Fps));
+                items.push(Item::Row(Row { label: String::new(), note: tr("Highest frames per second for animations").into(), end: End::Nothing, pick: None }));
+            }
+            Page::Music => {
+                items.extend(self.rows(page, trouble).into_iter().map(Item::Row));
+                items.push(slide(tr("Lyrics delay"), " ms", (0, 1000), c.lyrics_delay.min(1000), Slide::Lyrics));
+                items.push(Item::Row(Row { label: String::new(), note: tr("Shifts the karaoke highlight later to match sound output").into(), end: End::Nothing, pick: None }));
             }
             Page::Pet => {
                 items.push(Item::Pets { now: c.pet, names: c.pet_names.clone() });
@@ -578,6 +594,11 @@ impl App {
                 items.push(Item::Choice {
                     label: tr("Memory use"), note: tr("Shows by itself when memory runs low").into(),
                     options: vec![tr("Off"), tr("When open"), tr("Always")], at: MEMORY.iter().position(|m| *m == c.memory), what: Which::Memory,
+                });
+                items.push(Item::Head(tr("System monitor")));
+                items.push(Item::Choice {
+                    label: tr("System monitor"), note: tr("Processor, graphics, memory, network and disk").into(),
+                    options: vec![tr("Off"), tr("When open"), tr("Always")], at: MEMORY.iter().position(|m| *m == c.system), what: Which::System,
                 });
             }
             Page::Notices => {
@@ -692,7 +713,7 @@ impl App {
                 #[cfg(any(windows, target_os = "macos"))]
                 items.push(on(tr("Hide from screenshots and sharing"), c.private, Pick::Private, glass));
                 items.push(Item::List {
-                    label: tr("Language"), options: vec!["Khmer (ខ្មែរ)", "English", "Chinese (简体中文)", "Turkish (Türkçe)"],
+                    label: tr("Language"), options: vec!["Khmer (ខ្មែរ)", "English", "Chinese (简体中文)", "Turkish (Türkçe)", "Russian (Русский)"],
                     at: LANGS.iter().position(|l| *l == c.lang.shown()), what: Which::Language,
                 });
                 items.push(Item::Choice {
@@ -1213,6 +1234,8 @@ impl App {
                     Slide::Visits => c.visit_minutes = to,
                     Slide::Work => c.focus = to,
                     Slide::Rest => c.rest = to,
+                    Slide::Fps => c.max_fps = to.clamp(10, 240),
+                    Slide::Lyrics => c.lyrics_delay = to.min(1000),
                     Slide::Black => {
                         c.settings_black = to;
                         if let Some(s) = &mut self.settings {
@@ -1258,6 +1281,7 @@ impl App {
                 }
             }
             Pick::Choose(Which::Memory, i) => c.memory = MEMORY[i],
+            Pick::Choose(Which::System, i) => c.system = MEMORY[i],
             Pick::Choose(Which::Font, i) => c.font = FONTS[i].1.map(Into::into),
             Pick::Choose(Which::Language, i) => c.lang = LANGS[i],
             Pick::Picture => picture::choose(c.theme.slot()),
@@ -1555,6 +1579,9 @@ impl App {
         if now.memory != before.memory {
             self.measure()?;
         }
+        if now.system != before.system {
+            self.measure_system()?;
+        }
         if now.focus_card != before.focus_card {
             // A timer is not left running where it cannot be seen.
             if let Some(view) = self.views.focus.as_mut().filter(|_| !now.focus_card) {
@@ -1617,6 +1644,11 @@ impl App {
         }
         // This edit is not seen again, so a step that fails does not stop the others.
         let mut done = self.follow(&before);
+        if self.config.lyrics_delay != before.lyrics_delay {
+            if let Some(view) = &mut self.views.music {
+                done = done.and(view.set_delay(&self.ui, self.config.lyrics_delay));
+            }
+        }
         self.shades = self.config.theme.shades();
         self.state.wide = self.config.wide;
         self.state.quiet = self.config.hide_when_idle && self.settings.is_none();
@@ -1966,7 +1998,7 @@ fn apply_custom_slide(draft: &mut CustomTheme, shades: &mut [(f32, f32, f32); 2]
             };
             draft.line = from_hsv(shade.0, shade.1, shade.2);
         }
-        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black => {}
+        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black | Slide::Fps | Slide::Lyrics => {}
     }
 }
 
@@ -1981,11 +2013,12 @@ fn apply_external_ai_consent(before: &Config, incoming: &mut Config) {
     incoming.commands = before.commands;
 }
 
-fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; 3] {
+fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; 4] {
     [
         before.hooked && !now.hooked,
         before.logged && !now.logged,
         before.agent && !now.agent,
+        before.opencode && !now.opencode,
     ]
 }
 
@@ -2060,15 +2093,15 @@ mod tests {
         assert!(!incoming_on.agent);
         assert!(incoming_on.commands);
         assert!(incoming_on.logged);
-        assert_eq!(external_ai_disconnects(&all_off, &incoming_on), [false, false, false]);
+        assert_eq!(external_ai_disconnects(&all_off, &incoming_on), [false, false, false, false]);
 
-        let all_on = Config { hooked: true, logged: true, agent: true, commands: true, ..Config::default() };
+        let all_on = Config { hooked: true, logged: true, agent: true, opencode: true, commands: true, ..Config::default() };
         let mut incoming_off = all_off.clone();
         apply_external_ai_consent(&all_on, &mut incoming_off);
-        assert_eq!(external_ai_disconnects(&all_on, &incoming_off), [true, true, true]);
+        assert_eq!(external_ai_disconnects(&all_on, &incoming_off), [true, true, true, false]);
         assert_eq!(
             external_ai_disconnects(&all_on, &Config { hooked: false, logged: true, agent: true, ..all_on.clone() }),
-            [true, false, false],
+            [true, false, false, false],
         );
     }
 
@@ -2092,6 +2125,7 @@ mod tests {
             Some(disconnect_error_message(0, &err0)),
             None,
             Some(disconnect_error_message(2, &err2)),
+            None,
         ];
 
         // Subsequent Event::Config calls fill_settings(None, None), passing trouble = None.

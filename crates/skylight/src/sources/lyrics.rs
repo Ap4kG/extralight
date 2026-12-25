@@ -4,34 +4,91 @@ use super::web::{encode, get};
 use super::{post, Event};
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
+#[path = "../linux/sources/yandex_lyrics.rs"]
+mod yandex;
+
 const HOST: &str = "lrclib.net";
 /// Seconds a copy may differ in length. More, and the lines would come at the wrong time.
 const APART: f64 = 5.0;
 /// Another version of a song has its own timing.
 const VERSIONS: [&str; 8] = ["live", "remix", "acoustic", "instrumental", "karaoke", "sped", "slowed", "cover"];
 
+/// One timed syllable, letter or word inside a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub text: String,
+    /// Seconds into the song.
+    pub start: f64,
+    pub end: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub at: f64,
     pub text: String,
+    /// Timed pieces for karaoke; empty for line-timed lyrics.
+    pub pieces: Vec<Piece>,
 }
 
 /// Looks up on a short-lived thread and posts `Event::Lyrics` with `key`.
-pub fn find(key: String, title: String, artist: String, length: f64) {
+/// Local, letter-timed lyrics for a Yandex Music track are preferred and watch
+/// briefly for the addon to finish aligning a song that has none yet.
+pub fn find(key: String, title: String, artist: String, length: f64, yandex_id: Option<String>) {
     std::thread::spawn(move || {
-        let path = format!(
-            "/api/get?track_name={}&artist_name={}&duration={}",
-            encode(&title), encode(&artist), length.round() as u32
-        );
-        let lines = ask(&path).and_then(|v| timed(&v)).or_else(|| {
-            // That needs the very same names and length. Many songs were added from
-            // a video, with a longer title and a few seconds more.
-            let words = format!("{} {}", pieces(&title).first()?, names(&artist).first()?);
-            pick(ask(&format!("/api/search?q={}", encode(&words)))?.as_array()?, &title, &artist, length)
-        });
-        let lines = lines.unwrap_or_default();
-        post(Event::Lyrics(key, lines));
+        #[cfg(target_os = "linux")]
+        if let Some(id) = yandex_id.as_deref() {
+            if let Some(lines) = yandex::read(id) {
+                if !lines.is_empty() {
+                    post(Event::Lyrics(key, lines));
+                    return;
+                }
+            }
+        }
+        let lines = lrclib(&title, &artist, length).unwrap_or_default();
+        post(Event::Lyrics(key.clone(), lines));
+        #[cfg(target_os = "linux")]
+        if let Some(id) = yandex_id.as_deref() {
+            // The addon may align a song after it starts, replacing plain lines.
+            if let Some(lines) = yandex::read(id) {
+                if !lines.is_empty() {
+                    post(Event::Lyrics(key, lines));
+                    return;
+                }
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(24);
+            let mut last = yandex::stamp();
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(750));
+                let now = yandex::stamp();
+                if now == last {
+                    continue;
+                }
+                last = now;
+                if let Some(lines) = yandex::read(id) {
+                    if !lines.is_empty() {
+                        post(Event::Lyrics(key, lines));
+                        return;
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = yandex_id;
     });
+}
+
+fn lrclib(title: &str, artist: &str, length: f64) -> Option<Vec<Line>> {
+    let path = format!(
+        "/api/get?track_name={}&artist_name={}&duration={}",
+        encode(title), encode(artist), length.round() as u32
+    );
+    ask(&path).and_then(|v| timed(&v)).or_else(|| {
+        // That needs the very same names and length. Many songs were added from
+        // a video, with a longer title and a few seconds more.
+        let words = format!("{} {}", pieces(title).first()?, names(artist).first()?);
+        pick(ask(&format!("/api/search?q={}", encode(&words)))?.as_array()?, title, artist, length)
+    })
 }
 
 fn ask(path: &str) -> Option<Value> {
@@ -96,6 +153,43 @@ pub fn current(lines: &[Line], now: f64) -> Option<usize> {
     lines.partition_point(|l| l.at <= now).checked_sub(1)
 }
 
+/// Joins timed syllables into a line, moving spaces between words onto the
+/// next piece so every piece is drawable and measureable.
+fn build_line(raw: Vec<(String, f64, f64)>, fallback_at: Option<f64>) -> Option<Line> {
+    let mut pieces = vec![];
+    let mut pending = String::new();
+    for (text, start, end) in raw {
+        let start = start.max(0.0);
+        let end = end.max(start);
+        let keep = text.trim_end();
+        if keep.trim().is_empty() {
+            pending.push_str(&text);
+            continue;
+        }
+        let mut joined = std::mem::take(&mut pending);
+        joined.push_str(keep);
+        if pieces.is_empty() {
+            joined = joined.trim_start().to_string();
+        }
+        if !joined.is_empty() {
+            pieces.push(Piece { text: joined, start, end });
+        }
+        let trailing = &text[keep.len()..];
+        if !trailing.is_empty() {
+            pending.push_str(trailing);
+        }
+    }
+    if pieces.is_empty() {
+        return None;
+    }
+    let text: String = pieces.iter().map(|p| p.text.as_str()).collect();
+    if text.trim().is_empty() {
+        return None;
+    }
+    let at = fallback_at.unwrap_or(pieces[0].start).max(0.0);
+    Some(Line { at, text, pieces })
+}
+
 /// Reads `[mm:ss.xx] text`, including several stamps on one line.
 fn parse(text: &str) -> Vec<Line> {
     let mut lines = vec![];
@@ -107,7 +201,7 @@ fn parse(text: &str) -> Vec<Line> {
             stamps.push(m * 60.0 + s);
             rest = after.trim_start();
         }
-        lines.extend(stamps.into_iter().map(|at| Line { at, text: rest.trim().into() }));
+        lines.extend(stamps.into_iter().map(|at| Line { at, text: rest.trim().into(), pieces: vec![] }));
     }
     lines.sort_by(|a, b| a.at.total_cmp(&b.at));
     lines
@@ -121,7 +215,22 @@ mod tests {
     fn parses_stamps_tags_and_repeats() {
         let got = parse("[ar:Someone]\n[00:12.50] Hello\n[01:02.00][00:05.00] Again\n\njunk\n[00:20.0]");
         let want = [(5.0, "Again"), (12.5, "Hello"), (20.0, ""), (62.0, "Again")];
-        assert_eq!(got, want.map(|(at, t)| Line { at, text: t.into() }));
+        assert_eq!(got, want.map(|(at, t)| Line { at, text: t.into(), pieces: vec![] }));
+    }
+
+    #[test]
+    fn builds_timed_pieces_with_spaces_between_words() {
+        let raw = vec![
+            (" Привет".into(), 1.0, 1.4),
+            (" ".into(), 1.4, 1.4),
+            ("мир".into(), 1.4, 2.0),
+            ("!".into(), 2.0, 2.1),
+        ];
+        let line = build_line(raw, Some(1.0)).unwrap();
+        assert_eq!(line.at, 1.0);
+        assert_eq!(line.text, "Привет мир!");
+        let texts: Vec<_> = line.pieces.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["Привет", " мир", "!"]);
     }
 
     #[test]

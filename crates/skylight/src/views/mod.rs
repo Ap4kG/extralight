@@ -26,6 +26,7 @@ pub mod play;
 pub mod plugin;
 pub mod run;
 pub mod status;
+pub mod system;
 pub mod tick;
 pub mod todo;
 pub mod touch;

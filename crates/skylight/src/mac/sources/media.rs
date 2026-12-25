@@ -243,6 +243,7 @@ fn track(said: &Value, now: f64) -> Option<Track> {
         title,
         artist: text("artist"),
         app: text("app"),
+        source_id: String::new(),
         playing,
         seekable: length > 0.0,
         length,

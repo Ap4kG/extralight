@@ -20,6 +20,8 @@ pub enum Kind {
     Todo,
     /// Memory in use.
     Memory,
+    /// Processor, graphics, memory, network and disk.
+    System,
     /// Cards of plugins.
     Plugin,
     /// A newer version of this app.

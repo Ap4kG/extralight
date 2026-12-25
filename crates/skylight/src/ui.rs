@@ -154,7 +154,10 @@ impl Ui {
     ) -> Result<Layer> {
         let brush = self.c.CreateSurfaceBrush()?;
         let blur = blur::brush(&self.blur, &brush)?;
-        blur.Properties()?.InsertScalar(&blur::AMOUNT.into(), HIDDEN_BLUR * self.scale)?;
+        // The Linux compositor rasterises in software, where blurring a layer
+        // on every frame of a fade is too slow. Fades there use opacity alone.
+        let hidden_blur = if cfg!(target_os = "linux") { 0.0 } else { HIDDEN_BLUR };
+        blur.Properties()?.InsertScalar(&blur::AMOUNT.into(), hidden_blur * self.scale)?;
         let visual = self.c.CreateSpriteVisual()?;
         visual.SetSize(self.v2(size))?;
         visual.SetCenterPoint(self.v3((size.0 / 2.0, size.1 / 2.0)))?;
@@ -205,18 +208,27 @@ impl Layer {
         self.brush.SetSurface(&surface)
     }
 
+    /// Animates the layer's blur, where the compositor can do that cheaply.
+    fn haze(&self, ui: &Ui, blur: f32, time: u64) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            let _ = (ui, blur, time);
+            return Ok(());
+        }
+        ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, time)
+    }
+
     pub fn show(&self, ui: &Ui, show: bool) -> Result<()> {
         let (opacity, blur, zoom) = if show { (1.0, 0.0, 1.0) } else { (0.0, HIDDEN_BLUR, 0.85) };
         let time = if show { 320 } else { 160 };
         ui.ease(&self.visual, "Opacity", opacity, time)?;
-        ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, time)?;
+        self.haze(ui, blur, time)?;
         ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
     }
 
     /// Eases to any look. `blur` is in DIPs.
     pub fn look(&self, ui: &Ui, opacity: f32, blur: f32, zoom: f32, time: u64) -> Result<()> {
         ui.ease(&self.visual, "Opacity", opacity, time)?;
-        ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, time)?;
+        self.haze(ui, blur, time)?;
         ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
     }
 
@@ -224,7 +236,7 @@ impl Layer {
     pub fn swap(&self, ui: &Ui, show: bool) -> Result<()> {
         let (opacity, blur, zoom) = if show { (1.0, 0.0, 1.0) } else { (0.0, HIDDEN_BLUR * 0.6, 0.4) };
         ui.ease(&self.visual, "Opacity", opacity, 170)?;
-        ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, 170)?;
+        self.haze(ui, blur, 170)?;
         ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
     }
 
@@ -238,6 +250,9 @@ impl Layer {
             on.StartAnimation(&HSTRING::from(what), &a)
         };
         run(&self.visual.cast()?, "Opacity", 0.2, 1.0)?;
-        run(&self.blur.Properties()?.cast()?, blur::AMOUNT, 6.0 * ui.scale, 0.0)
+        if !cfg!(target_os = "linux") {
+            run(&self.blur.Properties()?.cast()?, blur::AMOUNT, 6.0 * ui.scale, 0.0)?;
+        }
+        Ok(())
     }
 }

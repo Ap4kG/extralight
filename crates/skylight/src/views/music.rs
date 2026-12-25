@@ -7,7 +7,7 @@ use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::i18n::tr;
 use crate::launch;
 use crate::render::icons;
-use crate::render::text::{style, Align};
+use crate::render::text::{style, Align, Style};
 use crate::shape::Shape;
 use crate::sources::levels::BANDS;
 use crate::sources::lyrics::{current, Line};
@@ -116,6 +116,35 @@ fn level_x(w: f32) -> f32 {
 /// Song line in the wide bar: where it starts and how long it may get.
 const LINE_X: f32 = 38.0;
 const LINE_W: f32 = 160.0;
+/// Karaoke tray under a closed bar.
+const TRAY_H: f32 = 26.0;
+const TRAY_SIDE: f32 = 14.0;
+const TRAY_TEXT: Style = style(13.0, 600.0, Align::Left);
+/// How long a new line slides in from below.
+const TRAY_SLIDE: f32 = 0.30;
+/// Camera damping rate (1/s) while the active syllable is sung.
+const TRAY_CAMERA: f32 = 7.5;
+/// Very short pieces snap bright instead of crawling.
+const TRAY_INSTANT: f64 = 0.14;
+
+/// One timed piece of a karaoke line, with its place on the row.
+#[derive(Clone, Debug)]
+struct TrayPiece {
+    start_x: f32,
+    end_x: f32,
+    start: f64,
+    end: f64,
+}
+
+/// A line laid out for the tray, kept until the line or width changes.
+struct TrayCache {
+    line: usize,
+    width: f32,
+    text: String,
+    line_w: f32,
+    word: bool,
+    pieces: Vec<TrayPiece>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Grab {
@@ -173,6 +202,8 @@ pub struct Music {
     form: Form,
     lines: Vec<Line>,
     line: Option<usize>,
+    /// Seconds the karaoke highlight is shifted later to match sound output.
+    delay: f64,
     page: Page,
     outputs: Vec<Output>,
     players: Vec<Player>,
@@ -189,6 +220,8 @@ pub struct Music {
     /// Paused for a while: only the artwork stays in the bar.
     resting: bool,
     time: Layer,
+    /// The clock text already drawn, so moving lyrics need not redraw it.
+    clock_shown: Option<(String, String)>,
     seek: Slider,
     controls: ContainerVisual,
     back: Skip,
@@ -214,6 +247,16 @@ pub struct Music {
     strip: Layer,
     levels: Vec<Slider>,
     bubble: Layer,
+    /// The karaoke line under a closed bar.
+    tray: Layer,
+    /// Canvas place of the whole closed bar the tray spans, when known.
+    tray_span: Option<(f32, f32)>,
+    tray_width: f32,
+    tray_line: Option<usize>,
+    tray_changed: Option<Instant>,
+    tray_focus: Option<f32>,
+    tray_painted: Option<Instant>,
+    tray_cache: Option<TrayCache>,
     /// Where the open view is.
     col: Column,
     /// The other side of a card with two, where the full lyrics go.
@@ -240,6 +283,7 @@ impl Music {
             line_w: 0.0,
             resting: false,
             time: ui.layer((W - PAD * 2.0, 18.0), |_| Ok(()))?,
+            clock_shown: None,
             seek: Slider::new(ui, seek_size(W))?,
             controls: ui.c.CreateContainerVisual()?,
             back: Skip::new(ui, -1.0)?,
@@ -260,11 +304,20 @@ impl Music {
             strip: ui.layer((W, STRIP_H), |_| Ok(()))?,
             levels: (0..MAX_ROWS).map(|_| Slider::new(ui, level_size(W))).collect::<Result<_>>()?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
+            tray: ui.layer((204.0, TRAY_H), |_| Ok(()))?,
+            tray_span: None,
+            tray_width: 0.0,
+            tray_line: None,
+            tray_changed: None,
+            tray_focus: None,
+            tray_painted: None,
+            tray_cache: None,
             track, send,
             volume: Volume::new().ok(),
             form: Form::Hidden,
             lines: vec![],
             line: None,
+            delay: 0.0,
             page: Page::Controls,
             outputs: vec![],
             players: vec![],
@@ -278,7 +331,7 @@ impl Music {
             placed: None,
         };
         let put = main.content.Children()?;
-        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.list, &me.strip] {
+        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.list, &me.strip, &me.tray] {
             put.InsertAtTop(&layer.visual)?;
         }
         for root in [&me.back.root, &me.toggle.root, &me.next.root] {
@@ -410,6 +463,7 @@ impl Music {
         if new_song {
             self.lines.clear();
             self.line = None;
+            self.reset_tray();
             self.draw_lyrics(ui)?;
             if self.page == Page::Lyrics {
                 self.waiting = Some(Instant::now());
@@ -488,6 +542,7 @@ impl Music {
         }
         self.lines = lines;
         self.line = None;
+        self.reset_tray();
         self.draw_lyrics(ui)?;
         self.draw_header(ui)?;
         if self.page == Page::Lyrics {
@@ -517,6 +572,9 @@ impl Music {
         if self.form == Form::Expanded && self.page == Page::Sounds {
             return self.refresh_sounds(ui);
         }
+        if self.shows_tray(self.form) {
+            self.draw_tray(ui)?;
+        }
         if self.form != Form::Expanded || !self.playable() {
             return Ok(());
         }
@@ -525,17 +583,42 @@ impl Music {
             _ => self.track.position(),
         };
         let length = self.track.length;
-        self.time.redraw(ui, |c| {
-            let small = |align| style(12.0, 550.0, align);
-            let (w, dim) = (self.col.width - PAD * 2.0, c.white(0.55)?);
-            c.text.draw(c.dc, &clock(now), small(Align::Left), (0.0, 0.0, 46.0, 18.0), &dim)?;
-            if length > 0.0 {
-                let rest = format!("-{}", clock(length - now));
-                c.text.draw(c.dc, &rest, small(Align::Right), (w - 46.0, 0.0, 46.0, 18.0), &dim)?;
-            }
-            Ok(())
-        })?;
+        let shown = (
+            clock(now),
+            if length > 0.0 { format!("-{}", clock(length - now)) } else { String::new() },
+        );
+        if self.clock_shown.as_ref() != Some(&shown) {
+            self.clock_shown = Some(shown.clone());
+            self.time.redraw(ui, |c| {
+                let small = |align| style(12.0, 550.0, align);
+                let (w, dim) = (self.col.width - PAD * 2.0, c.white(0.55)?);
+                c.text.draw(c.dc, &shown.0, small(Align::Left), (0.0, 0.0, 46.0, 18.0), &dim)?;
+                if length > 0.0 {
+                    c.text.draw(c.dc, &shown.1, small(Align::Right), (w - 46.0, 0.0, 46.0, 18.0), &dim)?;
+                }
+                Ok(())
+            })?;
+        }
+        // Let the lyric line under the player follow the letters as they are sung.
+        if self.page == Page::Controls
+            && self.line.and_then(|i| self.lines.get(i)).is_some_and(|l| !l.pieces.is_empty())
+        {
+            self.draw_lyrics(ui)?;
+        }
         self.sync_lyrics(ui)
+    }
+
+    /// True while the tray or karaoke line follows playback every frame.
+    pub fn animating(&self) -> bool {
+        let sliding = self.tray_changed.is_some_and(|t| t.elapsed() < Duration::from_millis(360));
+        if self.shows_tray(self.form) && (self.track.playing || sliding) {
+            return true;
+        }
+        self.form == Form::Expanded
+            && self.track.playing
+            && self.playable()
+            && self.page == Page::Controls
+            && self.line.and_then(|i| self.lines.get(i)).is_some_and(|l| !l.pieces.is_empty())
     }
 
     /// Time until the clock or the lyric line changes next.
@@ -546,8 +629,17 @@ impl Music {
         if self.waiting.is_some() {
             return Some(Duration::from_secs(1));
         }
+        let sliding = self.tray_changed.is_some_and(|t| t.elapsed() < Duration::from_millis(360));
+        if self.shows_tray(self.form) && (self.track.playing || sliding) {
+            return Some(Duration::from_millis(33));
+        }
         if self.form != Form::Expanded || !self.track.playing || !self.playable() {
             return None;
+        }
+        if self.page == Page::Controls
+            && self.line.and_then(|i| self.lines.get(i)).is_some_and(|l| !l.pieces.is_empty())
+        {
+            return Some(Duration::from_millis(33));
         }
         let now = self.track.position();
         let second = 1.0 - now.fract();
@@ -560,11 +652,26 @@ impl Music {
         matches!(self.page, Page::Controls | Page::Lyrics)
     }
 
+    /// Position for karaoke timing, shifted by the configured sound delay.
+    fn lyric_position(&self) -> f64 {
+        (self.track.position() - self.delay).max(0.0)
+    }
+
+    /// Sets how far the karaoke highlight lags behind the player's position.
+    pub fn set_delay(&mut self, ui: &Ui, delay_ms: u32) -> Result<()> {
+        let delay = delay_ms.min(2000) as f64 / 1000.0;
+        if (delay - self.delay).abs() < f64::EPSILON {
+            return Ok(());
+        }
+        self.delay = delay;
+        self.tick(ui)
+    }
+
     /// Lays the lines out for the tall view.
     fn unroll(&mut self, ui: &Ui) -> Result<()> {
         let need = self.sheet.fill(ui, &self.lines)? + SHEET_Y + FOOT;
         self.tall = need.clamp(LYRICS_Y + LYRICS_H, TOWER.min(tallest(ui.scale)));
-        self.line = current(&self.lines, self.track.position() + 0.15);
+        self.line = current(&self.lines, self.lyric_position());
         self.sheet.tint(crate::theme::accent(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent)));
         let high = match self.beside {
             Some(_) => LYRICS_Y + LYRICS_H + 8.0 - ASIDE_Y - ASIDE_FOOT,
@@ -603,9 +710,226 @@ impl Music {
         !self.lines.is_empty()
     }
 
+    /// Whether a closed bar of `form` carries the karaoke tray.
+    fn shows_tray(&self, form: Form) -> bool {
+        !self.resting && self.has_lyrics() && matches!(form, Form::Compact | Form::Bar(_))
+    }
+
+    fn reset_tray(&mut self) {
+        self.tray_line = None;
+        self.tray_changed = None;
+        self.tray_focus = None;
+        self.tray_painted = None;
+        self.tray_cache = None;
+    }
+
+    /// Lays out one line for the tray, keeping measured piece positions.
+    fn ensure_tray_cache(&mut self, ui: &Ui, idx: usize, width: f32) -> Result<()> {
+        let line = &self.lines[idx];
+        if let Some(cache) = &self.tray_cache {
+            if cache.line == idx && (cache.width - width).abs() < 0.01 && cache.text == line.text
+                && cache.word == !line.pieces.is_empty()
+            {
+                return Ok(());
+            }
+        }
+        let word = !line.pieces.is_empty();
+        let mut pieces = vec![];
+        let mut line_w;
+        if word {
+            let mut acc = String::new();
+            let mut last = 0.0;
+            for piece in &line.pieces {
+                acc.push_str(&piece.text);
+                let end_x = ui.text.width(&acc, TRAY_TEXT)?;
+                let end_x = if piece.text.ends_with(char::is_whitespace) {
+                    // `width` drops trailing spaces; keep them with a sentinel.
+                    let sentinel = format!("{acc}x");
+                    (ui.text.width(&sentinel, TRAY_TEXT)? - ui.text.width("x", TRAY_TEXT)?).max(last)
+                } else {
+                    end_x
+                };
+                pieces.push(TrayPiece { start_x: last, end_x, start: piece.start, end: piece.end });
+                last = end_x;
+            }
+            line_w = last;
+            if line_w <= 0.0 {
+                line_w = ui.text.width(&line.text, TRAY_TEXT)?;
+            }
+        } else {
+            line_w = ui.text.width(&line.text, TRAY_TEXT)?;
+        }
+        self.tray_cache = Some(TrayCache {
+            line: idx,
+            width,
+            text: line.text.clone(),
+            line_w,
+            word,
+            pieces,
+        });
+        Ok(())
+    }
+
+    /// Paints the karaoke line, scrolling camera, wipe or breathing dots.
+    fn draw_tray(&mut self, ui: &Ui) -> Result<()> {
+        let width = self.tray_width;
+        if width <= 0.0 {
+            return Ok(());
+        }
+        let now = self.lyric_position();
+        let idx = current(&self.lines, now);
+        if idx != self.tray_line {
+            self.tray_line = idx;
+            self.tray_changed = Some(Instant::now());
+            self.tray_focus = None;
+            self.tray_cache = None;
+        }
+        let has_text = idx.and_then(|i| self.lines.get(i)).is_some_and(|l| !l.text.is_empty());
+        if has_text {
+            if let Some(i) = idx {
+                self.ensure_tray_cache(ui, i, width)?;
+            }
+        }
+        let line_start = idx.and_then(|i| self.lines.get(i)).map_or(0.0, |l| l.at);
+        let next_at = idx
+            .and_then(|i| self.lines.get(i + 1))
+            .map_or(line_start + 5.0, |l| l.at);
+        let playing = self.track.playing;
+        let dt = self.tray_painted.map_or(0.0, |t| t.elapsed().as_secs_f32().min(0.1));
+        let mut row_x = 0.0;
+        let mut sung_x = 0.0;
+        let mut focus_now = None;
+        if has_text {
+            if let Some(cache) = &self.tray_cache {
+                if cache.word && !cache.pieces.is_empty() {
+                    let pieces = &cache.pieces;
+                    let first = &pieces[0];
+                    let last = pieces.last().unwrap();
+                    let first_center = first.start_x + (first.end_x - first.start_x) * 0.5;
+                    let last_center = last.start_x + (last.end_x - last.start_x) * 0.5;
+                    let mut focus = first_center;
+                    let mut sung = 0.0;
+                    for i in 0..pieces.len() {
+                        let m = &pieces[i];
+                        let dur = m.end - m.start;
+                        let next_start = pieces.get(i + 1).map(|n| n.start);
+                        let part = if now < m.start {
+                            0.0
+                        } else if dur <= TRAY_INSTANT
+                            || now >= m.end
+                            || next_start.is_some_and(|n| n > m.start && now >= n)
+                        {
+                            1.0
+                        } else {
+                            ((now - m.start) / dur).clamp(0.0, 1.0)
+                        };
+                        if part > 0.0 && part < 1.0 {
+                            focus = m.start_x + (m.end_x - m.start_x) * part as f32;
+                            sung = focus;
+                        } else if part >= 1.0 {
+                            focus = m.end_x;
+                            sung = m.end_x;
+                        }
+                    }
+                    let target = focus.clamp(first_center, last_center);
+                    let next_focus = match self.tray_focus {
+                        Some(old) if playing && dt > 0.0 => {
+                            let alpha = 1.0 - (-dt * TRAY_CAMERA).exp();
+                            old + (target - old) * alpha
+                        }
+                        _ => target,
+                    };
+                    focus_now = Some(next_focus);
+                    row_x = width / 2.0 - next_focus;
+                    sung_x = sung;
+                } else {
+                    let overflow = (cache.line_w - width).max(0.0);
+                    if overflow <= 0.5 {
+                        row_x = (width - cache.line_w) / 2.0;
+                    } else {
+                        let span = next_at - line_start;
+                        let hold = if span > 2.1 { 0.7 } else { 0.0 };
+                        let from = line_start + hold;
+                        let to = (next_at - hold).max(from + 0.001);
+                        let progress = ((now - from) / (to - from)).clamp(0.0, 1.0) as f32;
+                        row_x = -overflow * progress;
+                    }
+                }
+            }
+        }
+        if let Some(f) = focus_now {
+            self.tray_focus = Some(f);
+        }
+        self.tray_painted = Some(Instant::now());
+        let slide = self.tray_changed.map_or(1.0, |t| (t.elapsed().as_secs_f32() / TRAY_SLIDE).clamp(0.0, 1.0));
+        let smooth = slide * slide * (3.0 - 2.0 * slide);
+        let y_off = 12.0 * (1.0 - smooth);
+        let cache = self.tray_cache.as_ref().filter(|_| has_text);
+        let playing = self.track.playing;
+        self.tray.redraw(ui, |c| {
+            if let Some(cache) = cache {
+                let text = cache.text.as_str();
+                let area = (row_x, y_off, cache.line_w + 2.0, TRAY_H);
+                if cache.word {
+                    c.text.draw(c.dc, text, TRAY_TEXT, area, &c.white(0.42 * smooth)?)?;
+                    let clipped = sung_x.clamp(0.0, cache.line_w);
+                    if clipped > 0.0 {
+                        let bright = c.white(smooth)?;
+                        c.within((row_x, 0.0, clipped, TRAY_H), |c| {
+                            c.text.draw(c.dc, text, TRAY_TEXT, area, &bright)
+                        })?;
+                    }
+                } else {
+                    c.text.draw(c.dc, text, TRAY_TEXT, area, &c.white(0.95 * smooth)?)?;
+                }
+                return Ok(());
+            }
+            // Before the first line and on instrumental lines.
+            for i in 0..3u32 {
+                let phase = if playing {
+                    ((now - i as f64 * 0.2) / 1.4).rem_euclid(1.0)
+                } else {
+                    0.0
+                };
+                let wave = 0.5 - 0.5 * (phase * std::f64::consts::TAU).cos();
+                let opacity = 0.25 + 0.65 * wave;
+                let radius = 2.5 * (0.85 + 0.25 * wave);
+                let x = width / 2.0 + (i as f32 - 1.0) * 10.0;
+                c.disc((x, TRAY_H / 2.0), radius as f32, &c.white(opacity as f32)?);
+            }
+            Ok(())
+        })
+    }
+
+    /// Lets the tray span the whole closed bar, not only the music part.
+    pub fn set_tray_span(&mut self, ui: &Ui, span: Option<(f32, f32)>) -> Result<()> {
+        if self.tray_span == span {
+            return Ok(());
+        }
+        self.tray_span = span;
+        if self.shows_tray(self.form) {
+            self.place_tray(ui, self.form)?;
+            self.draw_tray(ui)?;
+        }
+        Ok(())
+    }
+
+    fn place_tray(&mut self, ui: &Ui, form: Form) -> Result<()> {
+        let (x, whole) = self.tray_span.unwrap_or_else(|| {
+            let (width, _) = self.size(form);
+            match form {
+                Form::Bar(x) => (x, width),
+                _ => (left(width), width),
+            }
+        });
+        let width = (whole - TRAY_SIDE * 2.0).max(40.0);
+        self.tray_width = width;
+        self.tray.resize(ui, (width, TRAY_H))?;
+        self.tray.visual.SetOffset(ui.v3((x + TRAY_SIDE, PILL)))
+    }
+
     fn sync_lyrics(&mut self, ui: &Ui) -> Result<()> {
-        // Slightly early, because the change itself takes a moment.
-        let line = current(&self.lines, self.track.position() + 0.15);
+        let line = current(&self.lines, self.lyric_position());
         if line != self.line {
             self.line = line;
             self.draw_lyrics(ui)?;
@@ -624,12 +948,60 @@ impl Music {
         let at = self.line.map_or(0, |i| i + 1);
         let now = self.line.map_or("\u{2022} \u{2022} \u{2022}", text);
         let accent = crate::theme::accent(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent));
+        let pieces = self.line.and_then(|i| self.lines.get(i)).map_or(&[][..], |l| l.pieces.as_slice());
+        let position = self.lyric_position();
         self.lyrics.redraw(ui, |c| {
             if !self.lines.is_empty() {
                 let w = self.col.width - PAD * 2.0;
                 let line = |size, weight| style(size, weight, Align::Center);
                 let (big, small) = (line(16.0, 680.0), line(14.0, 560.0));
-                c.text.draw(c.dc, now, c.text.fit(now, big, w)?, (0.0, 2.0, w, 24.0), &c.color(accent, 1.0)?)?;
+                let style_now = c.text.fit(now, big, w)?;
+                let area = (0.0, 2.0, w, 24.0);
+                if pieces.is_empty() {
+                    c.text.draw(c.dc, now, style_now, area, &c.color(accent, 1.0)?)?;
+                } else {
+                    // The line is dim until sung; a bright wipe follows the
+                    // timed letters and fills each one while it sounds.
+                    c.text.draw(c.dc, now, style_now, area, &c.color(accent, 0.32)?)?;
+                    let line_w = c.text.width(now, style_now)?;
+                    let start_x = (w - line_w) / 2.0;
+                    let mut acc = String::new();
+                    let mut last = 0.0;
+                    let mut sung = 0.0;
+                    for (i, piece) in pieces.iter().enumerate() {
+                        acc.push_str(&piece.text);
+                        let end_x = if piece.text.ends_with(char::is_whitespace) {
+                            let sentinel = format!("{acc}x");
+                            (c.text.width(&sentinel, style_now)? - c.text.width("x", style_now)?).max(last)
+                        } else {
+                            c.text.width(&acc, style_now)?
+                        };
+                        if position <= piece.start {
+                            break;
+                        }
+                        let dur = piece.end - piece.start;
+                        let next_start = pieces.get(i + 1).map(|n| n.start);
+                        let part = if dur <= TRAY_INSTANT
+                            || position >= piece.end
+                            || next_start.is_some_and(|n| n > piece.start && position >= n)
+                        {
+                            1.0
+                        } else {
+                            ((position - piece.start) / dur).clamp(0.0, 1.0)
+                        };
+                        sung = last + (end_x - last) * part as f32;
+                        last = end_x;
+                        if part < 1.0 {
+                            break;
+                        }
+                    }
+                    if sung > 0.0 {
+                        let bright = c.color(accent, 1.0)?;
+                        c.within((0.0, 0.0, start_x + sung, LYRICS_H), |c| {
+                            c.text.draw(c.dc, now, style_now, area, &bright)
+                        })?;
+                    }
+                }
                 c.text.draw(c.dc, text(at), c.text.fit(text(at), small, w)?, (0.0, 27.0, w, 22.0), &c.white(0.38)?)?;
             }
             Ok(())
@@ -915,7 +1287,11 @@ impl Activity for Music {
             Form::Expanded => (w, LYRICS_Y + if self.has_lyrics() { LYRICS_H + 8.0 } else { 4.0 }),
             Form::Wings(from, to) => (to - from, PILL),
             Form::Bar(_) if self.resting => (PILL, PILL),
-            Form::Bar(_) => (LINE_X + self.line_w + 10.0 + BARS.0 + 12.0, PILL),
+            Form::Bar(_) => (
+                LINE_X + self.line_w + 10.0 + BARS.0 + 12.0,
+                PILL + if self.has_lyrics() { TRAY_H } else { 0.0 },
+            ),
+            Form::Compact => (204.0, PILL + if self.has_lyrics() && !self.resting { TRAY_H } else { 0.0 }),
             _ => (204.0, PILL),
         }
     }
@@ -970,6 +1346,13 @@ impl Activity for Music {
         let (to, time) = fade(form != Form::Hidden && !(self.resting && matches!(form, Form::Bar(_))));
         ui.ease(&self.bars.root, "Opacity", to, time)?;
         self.place_cover(ui)?;
+        let tray = self.shows_tray(form);
+        self.tray.show(ui, tray)?;
+        if tray {
+            self.place_tray(ui, form)?;
+        } else {
+            self.tray_width = 0.0;
+        }
         self.run_seek(ui)?;
         self.tick(ui)
     }

@@ -248,7 +248,7 @@ impl App {
     fn draw(&mut self, screens: &mut Screens) -> Result<()> {
         let c = &self.host.c;
         self.host.settle(self.windows.px(self.windows.top()) as f32);
-        screens.moving = c.advance();
+        screens.moving = c.advance() || self.music_animating();
         let island = &mut screens.island;
         let size = self.windows.size();
         match self.host.root.borrow().as_ref() {
@@ -279,13 +279,22 @@ impl App {
 
     /// How often to draw what moves now, in frames of the display.
     fn pace(&self, screens: &Screens, frame: Duration) -> u32 {
-        // About thirty a second is plenty for a slow turn, and for snow.
-        let calm = (Duration::from_millis(33).as_secs_f32() / frame.as_secs_f32()).round().max(1.0) as u32;
-        match (screens.island.same.min(screens.settings.same) > STILL, self.host.c.lively()) {
+        // The user's cap limits how many frames a second animations may use.
+        // Drawing here is in software, so the cap defaults to thirty; slow,
+        // endless motion such as pets and snow still keeps to at most twenty.
+        let max_fps = self.config.max_fps.clamp(10, 240) as f32;
+        let cap = Duration::from_secs_f32(1.0 / max_fps);
+        let lively = Duration::from_secs_f32(frame.as_secs_f32().max(cap.as_secs_f32()));
+        let calm = lively.max(Duration::from_millis(50));
+        let frames = |every: Duration| (every.as_secs_f32() / frame.as_secs_f32()).round().max(1.0) as u32;
+        let calm = frames(calm);
+        let lively = frames(lively);
+        let moving = self.host.c.lively() || self.music_animating();
+        match (screens.island.same.min(screens.settings.same) > STILL, moving) {
             // Moving where nobody sees it, until something else happens.
             (true, _) if screens.drawn == self.host.c.clock() => 6,
             (_, false) => calm,
-            _ => 1,
+            _ => lively,
         }
     }
 }
@@ -736,6 +745,7 @@ pub(super) fn listen() -> Result<()> {
             due_at = last + frame;
         }
         if !screens.moving || Instant::now() >= due_at {
+            report(with(|a| a.frame_music()));
             report(with(|a| a.draw(&mut screens)));
             last = Instant::now();
             let pace = frame * with(|a| a.pace(&screens, frame)).unwrap_or(1);

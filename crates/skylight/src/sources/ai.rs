@@ -24,7 +24,27 @@ use sys::{called, listen, running, Line, HOME};
 pub const HOOKED: &str = ".claude";
 pub const LOGGED: &str = ".codex";
 pub const AGENT: &str = ".gemini/antigravity";
-pub const TOOLS: [&str; 3] = [HOOKED, LOGGED, AGENT];
+/// OpenCode keeps its own database; nothing is installed for it.
+pub const OPENCODE: &str = "opencode";
+pub const TOOLS: [&str; 4] = [HOOKED, LOGGED, AGENT, OPENCODE];
+/// Index of OpenCode among the tools.
+pub const OPENCODE_TOOL: usize = 3;
+
+#[cfg(target_os = "linux")]
+#[path = "../linux/sources/opencode.rs"]
+mod opencode;
+#[cfg(not(target_os = "linux"))]
+mod opencode {
+    pub fn available() -> bool {
+        false
+    }
+    pub fn start() {}
+}
+
+/// Whether OpenCode can be read on this computer.
+pub fn opencode_available() -> bool {
+    opencode::available()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Limit {
@@ -177,14 +197,29 @@ pub fn queue(program: String, session: String, text: String) {
     });
 }
 
+/// What an OpenCode session cost and used, today and this week.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub today_cost: f64,
+    pub week_cost: f64,
+    pub today_tokens: u64,
+    pub week_tokens: u64,
+    /// When this was read, Unix seconds.
+    pub at: i64,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Update {
     Limits(Limits),
     Activity(Activity),
+    Usage(Usage),
 }
 
 /// Name of a tool, from its home folder.
 pub fn name(tool: &str) -> String {
+    if tool.eq_ignore_ascii_case(OPENCODE) {
+        return "OpenCode".into();
+    }
     let last = tool.rsplit('/').next().unwrap_or(tool);
     let mut letters = last.trim_start_matches('.').chars();
     letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
@@ -236,6 +271,7 @@ pub fn start() {
     if logs.is_dir() {
         let _ = READER.set(std::thread::spawn(move || watch(&logs)).thread().clone());
     }
+    opencode::start();
 }
 
 /// Takes in one message of the hook program. `line` still leads back to it.

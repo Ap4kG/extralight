@@ -174,6 +174,10 @@ impl Shape {
         let root = c.CreateContainerVisual()?;
         root.SetSize(ui.v2(canvas))?;
         let (skin, hold, frame) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        // On Linux the body is rasterised by the processor; it rarely changes,
+        // so keep its picture while nothing in it does.
+        #[cfg(target_os = "linux")]
+        skin.SetCache(true)?;
         let content = c.CreateContainerVisual()?;
         for (v, on) in [(&skin, &root), (&hold, &root), (&frame, &hold)] {
             v.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;

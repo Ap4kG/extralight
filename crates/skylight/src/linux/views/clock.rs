@@ -54,6 +54,11 @@ fn weekday_km(at: i64) -> &'static str {
         .get(local_parts(at).2 as usize).copied().unwrap_or("")
 }
 
+fn weekday_ru(at: i64) -> &'static str {
+    ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
+        .get(local_parts(at).2 as usize).copied().unwrap_or("")
+}
+
 /// The local date, to tell one day from the next.
 pub(super) fn day(at: i64) -> String {
     format(at, "%Y-%m-%d")
@@ -69,6 +74,9 @@ pub(super) fn date(at: i64) -> String {
     }
     if crate::i18n::khmer() {
         return format!("{} {}", weekday_km(at), local_parts(at).1);
+    }
+    if crate::i18n::russian() {
+        return format!("{} {}", weekday_ru(at), local_parts(at).1);
     }
     format(at, "%a %-d")
 }
@@ -92,6 +100,14 @@ pub(super) fn moment(at: i64, now: i64) -> String {
             time = format!("ÖS {rest}");
         }
         return if at - now < 20 * 3600 { time } else { format!("{} {time}", weekday_tr(at)) };
+    }
+    if crate::i18n::russian() {
+        if let Some(rest) = time.strip_suffix(" AM") {
+            time = format!("ДП {rest}");
+        } else if let Some(rest) = time.strip_suffix(" PM") {
+            time = format!("ПП {rest}");
+        }
+        return if at - now < 20 * 3600 { time } else { format!("{} {time}", weekday_ru(at)) };
     }
     if at - now < 20 * 3600 {
         return time;

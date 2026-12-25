@@ -1,7 +1,7 @@
 //! Adds this app's hooks to the AI tools' settings, and removes them.
 
 use crate::i18n::{fill, tr};
-use crate::sources::ai::{home, name, AGENT, HOOKED, LOGGED, TOOLS};
+use crate::sources::ai::{home, name, opencode_available, AGENT, HOOKED, LOGGED, OPENCODE_TOOL, TOOLS};
 use serde_json::{json, Map, Value};
 use std::{fs, io, path::{Path, PathBuf}};
 
@@ -49,12 +49,16 @@ fn settings(tool: usize) -> PathBuf {
     home().join(match tool {
         0 => ".claude/settings.json",
         1 => ".codex/hooks.json",
-        _ => ".gemini/config/hooks.json",
+        2 => ".gemini/config/hooks.json",
+        _ => ".opencode/settings-read-only",
     })
 }
 
 /// False when the tool is not installed, so there is nothing to connect.
 pub fn available(tool: usize) -> bool {
+    if tool == OPENCODE_TOOL {
+        return opencode_available();
+    }
     match tool {
         0 => home().join(HOOKED).is_dir(),
         1 => home().join(LOGGED).is_dir(),
@@ -64,11 +68,17 @@ pub fn available(tool: usize) -> bool {
 }
 
 pub fn connected(tool: usize) -> bool {
+    if tool == OPENCODE_TOOL {
+        return available(tool);
+    }
     fs::read_to_string(settings(tool)).is_ok_and(|s| has_skylight_entry(&s, tool, false))
 }
 
 /// Whether anything of ours is structurally installed, under the old name too.
 pub fn present(tool: usize) -> bool {
+    if tool == OPENCODE_TOOL {
+        return available(tool);
+    }
     fs::read_to_string(settings(tool)).is_ok_and(|s| has_skylight_entry(&s, tool, true))
 }
 
@@ -177,6 +187,10 @@ fn installed_commands_in(text: &str) -> Option<bool> {
 /// tool's own settings file takes precedence over `commands` so editing
 /// `settings.txt` while Skylight is closed cannot alter command permissions.
 pub fn renew(tool: usize, commands: bool) -> io::Result<()> {
+    // OpenCode is read from its own database, without hooks or settings.
+    if tool == OPENCODE_TOOL {
+        return Ok(());
+    }
     let path = settings(tool);
     let exe = target().to_string_lossy().replace('\\', "/");
     renew_at(&path, &exe, tool, commands, |current| {
@@ -217,6 +231,9 @@ fn renew_at(
 }
 
 pub fn set(tool: usize, on: bool, commands: bool) -> io::Result<()> {
+    if tool == OPENCODE_TOOL {
+        return Ok(());
+    }
     let exe = if on { Some(place()?) } else { None };
     write(&settings(tool), exe.as_deref(), tool, commands)
 }

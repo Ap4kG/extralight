@@ -85,6 +85,10 @@ pub enum Slide {
     Rest,
     /// The glass of the settings window.
     Black,
+    /// Highest frames per second for animations.
+    Fps,
+    /// Milliseconds the karaoke highlight lags behind the player's position.
+    Lyrics,
 }
 
 /// Settings with a few values.
@@ -97,6 +101,7 @@ pub enum Which {
     Hide,
     Swipe,
     Memory,
+    System,
     Font,
     Language,
     NotchLayout,

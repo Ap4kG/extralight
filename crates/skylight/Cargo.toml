@@ -116,6 +116,7 @@ resvg = { version = "0.45", default-features = false }
 ureq = "3"
 sha2 = "0.10"
 xkeysym = "0.2"
+leveldb-core = "0.1.2"
 
 [build-dependencies]
 embed-resource = "3"

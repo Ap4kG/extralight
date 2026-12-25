@@ -12,7 +12,7 @@ use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align, Style};
 use crate::shape::Shape;
-use crate::sources::ai::{self, Answer, Ask, Desk, Limit, Limits, Phase, Question, Update, Want};
+use crate::sources::ai::{self, Answer, Ask, Desk, Limit, Limits, Phase, Question, Update, Usage, Want};
 use crate::ui::{Canvas, Layer, Ui};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ const STALE: i64 = 600;
 /// The one that keeps a log, and the one that tells no limits.
 const LOGGED: usize = 1;
 const AGENT: usize = 2;
+const OPENCODE: usize = ai::OPENCODE_TOOL;
 /// Most room one tool can need in the wide bar.
 const GAUGE: f32 = 120.0;
 /// Sizes of the figures.
@@ -111,6 +112,7 @@ impl Session {
 #[derive(Default)]
 struct Tool {
     limits: Option<Limits>,
+    usage: Option<Usage>,
     sessions: Vec<Session>,
 }
 
@@ -150,6 +152,10 @@ impl Model {
         let mut a = match update {
             Update::Limits(l) => {
                 self.tools[tool].limits = Some(l);
+                return None;
+            }
+            Update::Usage(u) => {
+                self.tools[tool].usage = Some(u);
                 return None;
             }
             Update::Activity(a) => a,
@@ -220,7 +226,9 @@ impl Model {
     }
 
     fn known(&self) -> Vec<usize> {
-        (0..TOOLS).filter(|i| self.tools[*i].limits.is_some() || !self.tools[*i].sessions.is_empty()).collect()
+        (0..TOOLS)
+            .filter(|i| self.tools[*i].limits.is_some() || self.tools[*i].usage.is_some() || !self.tools[*i].sessions.is_empty())
+            .collect()
     }
 
     /// Tool with the most urgent session.
@@ -906,17 +914,30 @@ impl Ai {
                 Some(s) if s.phase == Phase::Working => Some((fill(tr("Working · {}"), &[("", &s.folder)]), GREEN)),
                 _ => None,
             };
+            let opencode = i == OPENCODE;
             // Under what the tool is doing, when the limit starts over.
             let below = busy.as_ref().and(resets.clone());
-            let (what, tint) = busy.unwrap_or_else(|| (idle(tool.limits.map(|l| l.at), resets, now), ink()));
+            let (what, tint) = match (busy, opencode) {
+                (Some(busy), _) => busy,
+                (None, true) => (usage_line(tool.usage, now), ink()),
+                (None, false) => (idle(tool.limits.map(|l| l.at), resets, now), ink()),
+            };
             let alpha = if tint == ink() { 0.6 } else { 1.0 };
             c.text.draw(c.dc, &what, style(14.0, 500.0, Align::Left), (PAD, y + 36.0, wide, 20.0), &c.color(tint, alpha)?)?;
             if let Some(text) = below {
                 c.text.draw(c.dc, &text, style(12.0, 500.0, Align::Left), (PAD, y + 55.0, wide, 18.0), &c.white(0.4)?)?;
             }
-            let Some(limits) = tool.limits else { continue };
-            dial(c, (w - PAD - 92.0, y + 34.0), limits.short, tr("5 h used"), now)?;
-            dial(c, (w - PAD - 24.0, y + 34.0), limits.week, tr("Week used"), now)?;
+            if let Some(limits) = tool.limits {
+                let (short, week) = if opencode { ("Day used", "Week used") } else { ("5 h used", "Week used") };
+                dial(c, (w - PAD - 92.0, y + 34.0), limits.short, tr(short), now)?;
+                dial(c, (w - PAD - 24.0, y + 34.0), limits.week, tr(week), now)?;
+            } else if opencode {
+                if let Some(usage) = tool.usage.filter(|u| now - u.at <= STALE) {
+                    c.text.draw(c.dc, &money(usage.today_cost), style(15.0, 640.0, Align::Right), (w - PAD - 130.0, y + 15.0, 130.0, 22.0), &c.white(0.95)?)?;
+                    let count = fill(tr("{} tok"), &[("", &compact(usage.today_tokens))]);
+                    c.text.draw(c.dc, &count, style(12.0, 500.0, Align::Right), (w - PAD - 130.0, y + 37.0, 130.0, 18.0), &c.white(0.5)?)?;
+                }
+            }
         }
         for (i, (tool, s)) in self.model.list().into_iter().enumerate() {
             let y = self.list_top() + (i as f32 + 0.5) * LIST;
@@ -1012,7 +1033,12 @@ impl Ai {
             if let Some(at) = small {
                 self.small[i].place(ui, at)?;
             }
-            self.small[i].dim(!busy && i != AGENT && tool.limits.is_none_or(|l| now - l.at > OLD))?;
+            let fresh = if i == OPENCODE {
+                tool.usage.is_some_and(|u| now - u.at <= OLD)
+            } else {
+                tool.limits.is_some_and(|l| now - l.at <= OLD)
+            };
+            self.small[i].dim(!busy && i != AGENT && !fresh)?;
             self.small[i].layer.show(ui, small.is_some())?;
             self.small[i].work(ui, small.is_some() && busy)?;
             let list = form == Form::Expanded && self.news.is_none() && self.asks.is_empty() && self.reading.is_none();
@@ -1314,14 +1340,31 @@ const PERCENT: Style = style(12.5, 650.0, Align::Center);
 
 /// Percentage text, where it starts, and the width of the whole gauge.
 fn gauge(ui: &Ui, numbers: bool, i: usize, tool: &Tool, now: i64) -> Result<(String, f32, f32)> {
-    let number = match (numbers, tool.used(now)) {
-        _ if i == AGENT => String::new(),
-        (false, _) => String::new(),
-        (_, None) => String::new(),
-        (_, Some(u)) => percent(u),
+    let limit = tool.used(now);
+    let number = match i {
+        AGENT => String::new(),
+        OPENCODE => match (numbers, tool.usage) {
+            (true, Some(u)) if now - u.at <= STALE => money(u.today_cost),
+            _ if numbers => limit.map(percent).unwrap_or_default(),
+            _ => String::new(),
+        },
+        _ => match (numbers, limit) {
+            (true, Some(u)) => percent(u),
+            _ => String::new(),
+        },
     };
+    let ring = i != AGENT && (i != OPENCODE || limit.is_some());
     let x = 27.0 + ui.text.width(&label(i), GAUGE_NAME)?.ceil() + 4.5;
-    let wide = x + if i == AGENT { 0.0 } else if numbers { ui.text.width(&number, GAUGE_NUMBER)?.ceil() } else { DIAL * 2.0 + 4.0 } + 10.0;
+    let extra = if i == AGENT {
+        0.0
+    } else if numbers {
+        ui.text.width(&number, GAUGE_NUMBER)?.ceil()
+    } else if ring {
+        DIAL * 2.0 + 4.0
+    } else {
+        0.0
+    };
+    let wide = x + extra + 10.0;
     Ok((number, x, wide.min(GAUGE)))
 }
 
@@ -1330,7 +1373,12 @@ fn draw_gauge(c: &Canvas, numbers: bool, i: usize, tool: &Tool, now: i64, (numbe
     let at = (14.0, PILL / 2.0);
     let used = tool.used(now);
     let phase = tool.top().and_then(|s| s.current(now));
-    let old = phase.is_none() && i != AGENT && tool.limits.is_none_or(|l| now - l.at > OLD);
+    let fresh = if i == OPENCODE {
+        tool.usage.is_some_and(|u| now - u.at <= OLD)
+    } else {
+        tool.limits.is_some_and(|l| now - l.at <= OLD)
+    };
+    let old = phase.is_none() && i != AGENT && !fresh;
     match phase {
         Some(Phase::Waiting) => {
             badge(c, at, 8.5)?;
@@ -1339,7 +1387,7 @@ fn draw_gauge(c: &Canvas, numbers: bool, i: usize, tool: &Tool, now: i64, (numbe
         _ => {}
     }
     let shade = if old { 0.6 } else { 1.0 };
-    if !numbers && i != AGENT {
+    if !numbers && i != AGENT && (i != OPENCODE || used.is_some()) {
         ring(c, (x + DIAL + 2.0, PILL / 2.0), DIAL, 3.2, used.unwrap_or(0.0))?;
     }
     let tint = used.filter(|u| *u >= 0.7).map_or(ink(), strain);
@@ -1458,7 +1506,40 @@ fn label(tool: usize) -> String {
 
 /// One of something for each tool.
 fn each<T>(make: impl Fn(usize) -> Result<T>) -> Result<[T; TOOLS]> {
-    Ok([make(0)?, make(1)?, make(2)?])
+    Ok([make(0)?, make(1)?, make(2)?, make(3)?])
+}
+
+/// Money as people write it, with cents only while they matter.
+fn money(amount: f64) -> String {
+    let amount = amount.max(0.0);
+    if amount >= 100.0 || (amount - amount.round()).abs() < 0.005 {
+        format!("${amount:.0}")
+    } else {
+        format!("${amount:.2}")
+    }
+}
+
+/// A token count in a short form.
+fn compact(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.0}K", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// What OpenCode used while nothing is running.
+fn usage_line(usage: Option<Usage>, now: i64) -> String {
+    match usage {
+        None => tr("Ready").into(),
+        Some(u) if now - u.at > STALE => age(u.at, now),
+        Some(u) => fill(
+            tr("Today {cost} · {tokens} tokens"),
+            &[("cost", &money(u.today_cost)), ("tokens", &compact(u.today_tokens))],
+        ),
+    }
 }
 
 /// Short length of time, such as "45 s" or "2 h".
@@ -1578,7 +1659,7 @@ mod tests {
     #[test]
     fn gauge_follows_the_short_limit() {
         let limit = |used, resets| Some(Limit { used, resets });
-        let t = Tool { limits: Some(Limits { short: limit(0.9, 50), week: limit(0.4, 500), at: 0 }), sessions: vec![] };
+        let t = Tool { limits: Some(Limits { short: limit(0.9, 50), week: limit(0.4, 500), at: 0 }), usage: None, sessions: vec![] };
         assert_eq!((t.used(10), t.used(60)), (Some(0.9), Some(0.0)));
         assert_eq!(Tool::default().used(0), None);
     }

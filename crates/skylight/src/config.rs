@@ -139,6 +139,8 @@ pub struct Config {
     pub motion: Motion,
     /// Bend and stretch when pulled, and lean towards the pointer.
     pub stretchy: bool,
+    /// Highest frames per second the island draws for animations.
+    pub max_fps: u32,
     /// One swipe moves one card, however strong it is.
     pub single: bool,
     /// Say when the charger, the power mode or the battery changes.
@@ -148,6 +150,7 @@ pub struct Config {
     /// Battery level to warn at.
     pub low: u32,
     pub memory: Memory,
+    pub system: Memory,
     /// The animal that lives on the closed bar, if one does.
     pub pet: Option<Animal>,
     /// The nicknames, in the order of the animals.
@@ -167,6 +170,8 @@ pub struct Config {
     pub lyrics: bool,
     /// The full lyrics open beside the player instead of over it.
     pub lyrics_beside: bool,
+    /// Milliseconds the karaoke highlight is shifted later, to match sound output.
+    pub lyrics_delay: u32,
     /// Show the text of AI replies, not only that they are finished.
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
@@ -179,6 +184,8 @@ pub struct Config {
     pub logged: bool,
     /// Keep the third AI tool connected, or ask before connecting it.
     pub agent: bool,
+    /// Show OpenCode sessions and spending, read from its local database.
+    pub opencode: bool,
     /// Ask on the island before each command of that tool.
     pub commands: bool,
     /// AI usage in the bar at all.
@@ -257,12 +264,10 @@ fn take_over(old: &Path, new: &Path) -> std::io::Result<()> {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { theme: Theme::default(), active_custom: None, notch: false, notch_split: false, split_long: false, settings_black: 100, fullscreen: false,
-            // A Mac keeps the island below the camera or the menu bar, where an
-            // app window is nearly always under it.
-            hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
-            keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new() }
+        Self { theme: Theme::default(), active_custom: None, notch: true, notch_split: false, split_long: false, settings_black: 100, fullscreen: true,
+            hide: Hide::Off, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, max_fps: 30, single: true, power: true, devices: true, low: 20, memory: Memory::Open, system: Memory::Open, pet: Some(Animal::Capybara), pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, lyrics_delay: 0, replies: false, private: false, updates: true, calls: true, numbers: true, offered: true, hooked: true, logged: true, agent: true, opencode: true, commands: false, usage: false, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: false, todo_card: false, plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: false, bar_date: false, bar_clock: true, bar_battery: false, bar_tasks: false, shortcuts: true,
+            keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), lang: Lang::Russian, font: None, favourite: None, notify: vec!["Telegram".into()], looks: vec![], discord_app: "1482412890471403561".into() }
     }
 }
 
@@ -522,6 +527,7 @@ impl Config {
                 "settings_black" => c.settings_black = number(100).min(100),
                 "show_in_fullscreen" => c.fullscreen = on,
                 "stretchy" => c.stretchy = on,
+                "max_fps" => c.max_fps = number(30).clamp(10, 240),
                 "swipe_moves_one" => c.single = on,
                 "auto_hide" => {
                     c.hide = match value {
@@ -549,6 +555,13 @@ impl Config {
                         _ => Memory::Open,
                     }
                 }
+                "system" => {
+                    c.system = match value {
+                        "off" => Memory::Off,
+                        "bar" => Memory::Bar,
+                        _ => Memory::Open,
+                    }
+                }
                 "pet" => c.pet = Animal::named(value),
                 "pet_names" => {
                     c.pet_names.clear();
@@ -566,12 +579,14 @@ impl Config {
                 "wide" => c.wide = on,
                 "lyrics" => c.lyrics = on,
                 "lyrics_beside" => c.lyrics_beside = on,
+                "lyrics_delay" => c.lyrics_delay = number(0).min(1000),
                 "replies" => c.replies = on,
                 "private" => c.private = on,
                 "look_for_updates" => c.updates = on,
                 "connect_ai_tool" => c.hooked = on,
                 "logged_ai_tool" => c.logged = on,
                 "third_ai_tool" => c.agent = on,
+                "opencode_ai_tool" => c.opencode = on,
                 "third_ai_tool_commands" => c.commands = on,
                 "usage" => c.usage = on,
                 "start_with_windows" => c.startup = on,
@@ -696,6 +711,8 @@ impl Config {
              animations = {}\n\
              # Bend when pulled and lean towards the pointer.\n\
              stretchy = {}\n\
+             # Highest frames per second for animations, from 10 to 240.\n\
+             max_fps = {}\n\
              # One swipe moves one card, or several if it is long or strong.\n\
              swipe_moves_one = {}\n\
              # Say when charging, power mode or battery change, and at which percent it is low.\n\
@@ -704,6 +721,8 @@ impl Config {
              bluetooth_alerts = {}\n\
              # Memory use: off, open (in the open island), or bar (always).\n\
              memory = {}\n\
+             # System load: off, open, or bar.\n\
+             system = {}\n\
              # A small animal on the closed bar that reacts to music and builds.\n\
              pet = {}\n\
              # What you call them, such as owl: Hoot; red panda: Rosie\n\
@@ -737,8 +756,13 @@ impl Config {
                 Motion::On => "on",
                 Motion::Off => "off",
             },
-            yes(self.stretchy), yes(self.single), yes(self.power), self.low, yes(self.devices),
+            yes(self.stretchy), self.max_fps, yes(self.single), yes(self.power), self.low, yes(self.devices),
             match self.memory {
+                Memory::Off => "off",
+                Memory::Open => "open",
+                Memory::Bar => "bar",
+            },
+            match self.system {
                 Memory::Off => "off",
                 Memory::Open => "open",
                 Memory::Bar => "bar",
@@ -756,6 +780,8 @@ impl Config {
              lyrics = {}\n\
              # The full lyrics beside the player, or over it.\n\
              lyrics_beside = {}\n\
+             # Milliseconds to delay the karaoke highlight (0 to 1000).\n\
+             lyrics_delay = {}\n\
              # Show the text of AI replies. It is never saved.\n\
              replies = {}\n\
              # Leave the island out of screenshots and screen sharing.\n\
@@ -768,6 +794,8 @@ impl Config {
              logged_ai_tool = {}\n\
              # Show the third AI tool, and connect to it (turn on in the settings window).\n\
              third_ai_tool = {}\n\
+             # Show OpenCode sessions and spending. Read from its local database.\n\
+             opencode_ai_tool = {}\n\
              # Ask on the island before each of its commands (change in the settings window).\n\
              third_ai_tool_commands = {}\n\
              # Show AI usage in the bar. Finished work and requests still appear.\n\
@@ -800,7 +828,7 @@ impl Config {
              key_open = {}\n\
              key_next_player = {}\n\
              key_play = {}\n\
-             # Interface language: khmer, english, chinese or turkish. With system it follows the desktop, and is English if that is in none of them.\n\
+             # Interface language: khmer, english, chinese, turkish or russian. With system it follows the desktop, and is English if that is in none of them.\n\
              language = {}\n\
              # Name of an installed font, or empty for the built-in one.\n\
              font = {}\n\
@@ -819,12 +847,14 @@ impl Config {
             yes(self.wide),
             yes(self.lyrics),
             yes(self.lyrics_beside),
+            self.lyrics_delay,
             yes(self.replies),
             yes(self.private),
             yes(self.startup),
             yes(self.hooked),
             yes(self.logged),
             yes(self.agent),
+            yes(self.opencode),
             yes(self.commands),
             yes(self.usage),
             yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
@@ -1253,7 +1283,7 @@ fn valid_value(key: &str, value: &str) -> bool {
     const BOOLS: &[&str] = &[
         "theme_snow", "theme_tree", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
         "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
-        "replies", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
+        "replies", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "opencode_ai_tool", "third_ai_tool_commands", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
         "todo_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
     ];
@@ -1268,9 +1298,11 @@ fn valid_value(key: &str, value: &str) -> bool {
         "auto_hide" => matches!(value, "off" | "apps" | "always"),
         "animations" => matches!(value, "windows" | "on" | "off"),
         "low_battery" | "settings_black" | "pet_minutes" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
-        "memory" => matches!(value, "off" | "open" | "bar"),
+        "memory" | "system" => matches!(value, "off" | "open" | "bar"),
+        "max_fps" => value.parse::<u32>().is_ok_and(|v| (10..=240).contains(&v)),
+        "lyrics_delay" => value.parse::<u32>().is_ok_and(|v| v <= 1000),
         "pet" => matches!(value, "no" | "off") || Animal::named(value).is_some(),
-        "language" => matches!(value, "system" | "khmer" | "english" | "chinese" | "turkish"),
+        "language" => matches!(value, "system" | "khmer" | "english" | "chinese" | "turkish" | "russian"),
         "discord_app" => value.is_empty() || discord_id(value).is_some(),
         _ => match slot(key) {
             Some((_, "_place")) => value.split_whitespace().count() == 3 && value.split_whitespace().all(|v| v.parse::<u32>().is_ok()),
@@ -1335,6 +1367,7 @@ mod tests {
             settings_black: 80,
             fullscreen: true,
             stretchy: false,
+            max_fps: 60,
             single: false,
             hide: Hide::Always,
             edge: false,
@@ -1344,6 +1377,7 @@ mod tests {
             devices: false,
             low: 15,
             memory: Memory::Bar,
+            system: Memory::Bar,
             pet: Some(Animal::RedPanda),
             pet_names: vec![(Animal::Owl, "Mr. Hoot: the = 2nd".into()), (Animal::RedPanda, "\u{5c0f}\u{7ea2}".into())],
             visits: false,
@@ -1354,6 +1388,7 @@ mod tests {
             wide: false,
             lyrics: false,
             lyrics_beside: true,
+            lyrics_delay: 250,
             replies: false,
             private: true,
             updates: false,
@@ -1362,6 +1397,7 @@ mod tests {
             hooked: false,
             logged: false,
             agent: false,
+            opencode: true,
             commands: true,
             usage: false,
             startup: false,
@@ -1407,11 +1443,11 @@ mod tests {
     #[test]
     fn a_file_from_an_older_version_keeps_the_old_look() {
         let c = Config::parse("wide = no\nlyrics = no");
-        assert_eq!((c.theme, c.notch, c.wide), (Theme::default(), false, false));
+        assert_eq!((c.theme, c.notch, c.wide), (Theme::default(), true, false));
         // One that has a picture still shows it, in the middle.
         let c = Config::parse("theme = picture\ntheme_corners = 20\ntheme_picture = /a/b.png");
         assert_eq!((c.theme.art(), c.theme.spot()), (Some(crate::theme::Art::File("/a/b.png".into())), Spot::default()));
-        assert_eq!((c.theme.corner, c.theme.round, c.theme.line), (Corner::Round, 20, [255; 3]));
+        assert_eq!((c.theme.corner, c.theme.round, c.theme.line), (Corner::Round, 20, Theme::default().line));
     }
 
     #[test]
@@ -1439,14 +1475,16 @@ mod tests {
         for junk in ["", "1234", "123456789012345678901", "15849951111193559a7", "https://discord.com/1584995111119355997"] {
             assert_eq!(discord_id(junk), None, "{junk}");
         }
-        assert_eq!(Config::parse("discord_app = hello").discord_app, "");
+        assert_eq!(Config::parse("discord_app = hello").discord_app, Config::default().discord_app);
+        assert_eq!(Config::parse_over("discord_app = hello", Config { discord_app: String::new(), ..Config::default() }).discord_app, "");
     }
 
     #[test]
     fn there_is_no_pet_until_someone_wants_one() {
-        for none in ["wide = yes", "pet = no", "pet = dragon"] {
-            assert_eq!(Config::parse(none), Config { pet: None, ..Config::parse(none) }, "{none}");
-        }
+        assert_eq!(Config::default().pet, Some(Animal::Capybara));
+        assert_eq!(Config::parse("pet = no").pet, None);
+        // A name that is not a pet leaves the chosen one alone.
+        assert_eq!(Config::parse("pet = dragon").pet, Some(Animal::Capybara));
         for pet in Animal::ALL {
             let text = format!("pet = {}", pet.name().to_lowercase());
             assert_eq!(Config::parse(&text).pet, Some(pet));
@@ -1502,13 +1540,14 @@ mod tests {
 
     #[test]
     fn a_half_written_language_keeps_the_current_one() {
-        // English until another is picked, but a file that follows the desktop still does.
-        assert_eq!(Config::default().lang, Lang::English);
+        // Russian by default in this fork, but a file that follows the desktop still does.
+        assert_eq!(Config::default().lang, Lang::Russian);
         assert_eq!(Config::update("language = system\n", &Config::default()).unwrap().lang, Lang::System);
         let current = Config { lang: Lang::Chinese, ..Config::default() };
         assert!(Config::update("language = chi\n", &current).is_none());
         assert_eq!(Config::update("language = english\n", &current).unwrap().lang, Lang::English);
         assert_eq!(Config::update("language = turkish\n", &current).unwrap().lang, Lang::Turkish);
+        assert_eq!(Config::update("language = russian\n", &current).unwrap().lang, Lang::Russian);
         assert_eq!(Config::update("language = khmer\n", &current).unwrap().lang, Lang::Khmer);
     }
 
@@ -1699,7 +1738,7 @@ mod tests {
         let dir = temp_dir("concurrent");
         let target = dir.join("settings.txt");
         let tracker = Arc::new(SaveTracker::new());
-        let base = Config::default();
+        let base = Config { notch: false, ..Config::default() };
         fs::write(&target, base.text()).unwrap();
 
         let t1 = {
