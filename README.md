@@ -24,8 +24,7 @@ when you point at it, and gets out of the way of your windows.
 ## Extralight fork
 
 Extralight is a community fork of [Skylight](https://github.com/COPPSARY/skylight) that adds
-practical extras for everyday desktop use — in the spirit of feature-focused forks like AyuGram
-or ExtraGram ([fork source](https://github.com/Ap4kG/extralight)).
+practical extras for everyday desktop use — in the spirit of feature-focused forks ([fork source](https://github.com/Ap4kG/extralight)).
 
 What it adds on top of upstream:
 
